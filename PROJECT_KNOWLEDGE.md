@@ -24,7 +24,7 @@ _Last updated: December 1, 2026 (seafood department section; the rest is from No
 8. Butcher App only — never touch OrderHQ resources from this project. Explain outcomes to Mike in
    plain English; give numbered one-action steps for anything he must do.
 
-## Seafood department (live on `main` Dec 1, 2026 — Seafood is ON at Woodbury only, for review)
+## Seafood department (live on `main` Dec 1, 2026 — Seafood ON at Wantagh, Woodbury, Garden City, New Hyde Park; Maspeth still off)
 
 **What it is.** One app, two departments. Every item has a department (`items.department`,
 everything existing = `butcher`). A store sells Seafood only when switched on in
@@ -65,13 +65,21 @@ pre-department code). Plan + Chris's approval sheet: Claude project doc
 2. Done — `main` fast-forwarded to the seafood code. Stores with Seafood off see no change.
 3. Done — `sql/2026-12-01_seafood_menu.sql` loaded (57 products + 46 choices). Must only ever run
    against department-aware code: older code would show seafood on the butcher menu.
-4. Done — Seafood switched ON at **Woodbury only** (not a live store) for Mike and Chris to review.
-   Wantagh, Garden City, Maspeth and New Hyde Park are OFF and look exactly as before.
+4. Done — Seafood switched ON at Woodbury (12:05 PM) for review.
+5. ~1:10 PM — Mike decided every store should look the same and Wantagh needs seafood now (it is
+   the store that asked for it). He switched it on himself in Admin → Store settings. As of 1:15 PM:
+   **Wantagh, Woodbury, Garden City, New Hyde Park = ON; Maspeth = off** (looks missed — Mike to flip it).
+   Claude does not flip a store's Seafood switch on its own; Mike does it in Admin.
 
 **Still to do**
-- Mike/Chris review the menu at Woodbury; print one test label there (new caption not yet on paper).
-- Chris's marked-up approval sheet → fix names, units and choices in Admin → Items.
-- Turning Seafood on at a real store is Mike's call (Admin → Store settings, admins only).
+- Wantagh is reviewing the live seafood menu and will say what to change (names, units, choices,
+  categories). Changes are item edits in Admin → Items; bigger ones (a "dozen" unit, department
+  headings on the receipt) are code.
+- Nobody has placed an order through the new screens in the real app yet, and the new label caption
+  ("BUTCHER" / "SEAFOOD" / "… · ALSO …") has not been printed on a real Zebra. First real order and
+  first label at Wantagh are the test — watch them.
+- Offered, not built: the Orders screen opens on "All departments" every time; it could remember the
+  last department per computer so a counter doesn't print the mixed stack by mistake. Waiting on Mike.
 - After the next 2 AM backup, re-run the restore test (`docs/RESTORE.md`) — the table structure changed.
 
 **Restore points.** Code: branch `backup/pre-seafood-2026-12-01` = `main` at `7e8e104`; the previous
