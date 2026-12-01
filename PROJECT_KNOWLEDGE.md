@@ -1,6 +1,6 @@
 # IB Butcher App — Project Knowledge
 
-_Last updated: November 13, 2026_
+_Last updated: December 1, 2026 (seafood department section; the rest is from November 13)_
 
 ## RULES — read before touching anything (set by Mike, Nov 13, 2026)
 
@@ -23,6 +23,58 @@ _Last updated: November 13, 2026_
    fast-forward `main` when he says go. Confirm the Vercel production deploy shows READY.
 8. Butcher App only — never touch OrderHQ resources from this project. Explain outcomes to Mike in
    plain English; give numbered one-action steps for anything he must do.
+
+## Seafood department (built Dec 1, 2026 — branch `seafood-department`, NOT live until Mike says go)
+
+**What it is.** One app, two departments. Every item has a department (`items.department`,
+everything existing = `butcher`). A store sells Seafood only when switched on in
+Admin → Store settings (`printer_settings.seafood_enabled`, off everywhere). With it off, the
+store's screens are exactly as before (tested: the butcher picker renders the same HTML as the
+pre-department code). Plan + Chris's approval sheet: Claude project doc
+`claude/Seafood-Department-Plan-2026-11-28.md`.
+
+**How it works**
+- `src/departments.js` — department list, per-department category order, helpers.
+- Item picker: at a Seafood store a Butcher / Seafood switch sits above the category pills; one
+  department's menu shows at a time; the device remembers the last one (`localStorage ib_dept_v1`).
+  One order can hold items from both counters (one number, one receipt).
+- Orders and Reports get "All departments / Butcher / Seafood" pills at Seafood stores. The pills
+  filter the list AND the bulk labels, so each counter's label stack prints separately. Orders with
+  seafood show a small chip ("Seafood" / "Butcher + Seafood").
+- Labels: layout unchanged. Only the small "ITEM" caption changes, and only at Seafood stores:
+  "SEAFOOD", "BUTCHER", or "SEAFOOD · ALSO BUTCHER" when the order has items at both counters.
+  **Not yet seen on paper — print one test label before relying on it.**
+- Admin → Items: Department field + filter (appears once seafood exists). A choice follows its parent.
+- Seafood menu: 57 products + 46 choices in 11 categories, `sql/2026-12-01_seafood_menu.sql`.
+  Naming rule (same as butcher): a choice's `name` is the full name ("Jumbo Shrimp - Cleaned") because
+  labels, receipts and reports print `name`; `short_name` is the pill ("Cleaned"). All seafood is
+  `label_mode = 'line'` (24 crab cakes = 1 label). `items.sort_order` (new, optional) fixes pill order;
+  butcher items have none and keep the order they always had.
+- Not changed on purpose: receipt email/PDF (lines list as before, no department headings), sign-in,
+  order numbers, inventory, backups, the 6 AM check, "Butcher Order System" on the login screen.
+
+**Guesses made because Chris had not answered (all editable in Admin → Items)**
+- Clams/oysters sold by the dozen: the item is named "(dozen)" and sold each — no new unit was added.
+- XL and Jumbo shrimp have three choices (Shell-on / Cleaned / Cooked).
+- Crab meat, kabobs, stuffed items, smoked eels, platters: sold each. "Seven Fishes": one item, sold each.
+- Kabobs: Plain / Marinated (marinade not named).
+
+**Go-live order (each step only on Mike's go)**
+1. Run `sql/2026-12-01_departments.sql` (additive; snapshots `items` and `printer_settings` into the
+   `backup` schema first). The live app ignores the new columns.
+2. Fast-forward `main` to `seafood-department`; confirm the Vercel production deploy is READY. Nothing
+   visible changes for any store.
+3. Run `sql/2026-12-01_seafood_menu.sql`. Still invisible (Seafood is off everywhere). Never run this
+   before step 2 — the older app would show seafood on the butcher menu.
+4. Admin → Store settings → turn Seafood on for Woodbury (not live) and review. Then the first real store.
+5. After the next 2 AM backup, re-run the restore test (`docs/RESTORE.md`) — the table structure changed.
+
+**Restore points.** Code: branch `backup/pre-seafood-2026-12-01` = `main` at `7e8e104`; the previous
+production deploy is a one-click rollback in Vercel. Data: nightly Drive backup (Dec 1, 2:05 AM, 264
+orders, verified), Supabase daily backups, and `backup.items_2026_12_01` /
+`backup.printer_settings_2026_12_01` (created by step 1). Undo steps are in the migration file header.
+
+**Tests.** `tests/` (see `tests/README.md`) — 25 checks; not part of the build.
 
 ## Start here — next session (set Nov 13, 2026)
 

@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { Button, Pill, Input, Icon, cx } from "./ui";
 import { qtyPrefix, lineName, unitOf, isDecimalQty } from "./orderFmt";
+import { deptOf, deptName, sortCats, readDept, writeDept } from "./departments";
 
-// Drill-down item picker: category → product → (plain / oven ready) → quantity + note.
+// Drill-down item picker: (department) → category → product → (choice) → quantity + note.
 // lines: [{ item_id, quantity, note }]. Pools (items with children) are never a
 // line themselves — the child is. Stock is checked against the pool.
-
-const CAT_ORDER = ["Turkeys", "Turkey Breast", "Chop Meat", "Other"];
+// depts: the departments this store sells. With one department there is no department
+// switch and the picker is exactly the old category → product flow. With more than one,
+// the clerk sees one department's categories at a time and can switch at the top; the
+// device remembers the last department used.
 
 export function poolIdFor(item, items) {
   return item?.parent_id || item?.id;
@@ -37,12 +40,16 @@ function Stepper({ value, onChange, decimal, min, max }) {
   );
 }
 
-export default function ItemPicker({ items, inv, locationId, lines, onChange, canOverride = false, autoStart = true }) {
+export default function ItemPicker({ items, inv, locationId, lines, onChange, canOverride = false, autoStart = true, depts = ["butcher"] }) {
   const active = items.filter(i => i.active !== false);
   const hasChildren = (it) => active.some(c => c.parent_id === it.id);
-  const products = active.filter(i => !i.parent_id);                     // pools + standalones
-  const cats = [...new Set(products.map(p => p.category || "Other"))]
-    .sort((a, b) => (CAT_ORDER.indexOf(a) + 1 || 99) - (CAT_ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b));
+  const multi = depts.length > 1;
+  const [deptPick, setDeptPick] = useState(() => readDept());
+  const dept = depts.includes(deptPick) ? deptPick : depts[0];           // store without that department → first one
+  // items.sort_order (optional) sets pill order; items without one keep the order they always had
+  const bySort = (a, b) => (a.sort_order ?? 1e9) - (b.sort_order ?? 1e9);
+  const products = active.filter(i => !i.parent_id && deptOf(i, items) === dept).sort(bySort);   // pools + standalones, this department only
+  const cats = sortCats(new Set(products.map(p => p.category || "Other")), dept);
 
   // step: null (show lines) | "cat" | "product" | "prep" | "qty"
   const [step, setStep] = useState(autoStart && lines.length === 0 ? "cat" : null);
@@ -53,6 +60,7 @@ export default function ItemPicker({ items, inv, locationId, lines, onChange, ca
 
   const reset = () => { setStep(null); setCat(null); setProduct(null); setDraft(null); setEditIdx(-1); };
   const start = () => { reset(); setStep("cat"); };
+  const pickDept = (d) => { setDeptPick(d); writeDept(d); setCat(null); setProduct(null); setStep("cat"); };
   const pickCat = (c) => { setCat(c); setStep("product"); };
   const pickProduct = (p) => {
     setProduct(p);
@@ -63,6 +71,7 @@ export default function ItemPicker({ items, inv, locationId, lines, onChange, ca
   const editLine = (i) => {
     const l = lines[i]; const it = active.find(x => x.id === l.item_id);
     setEditIdx(i); setProduct(poolFor(it, items)); setCat(poolFor(it, items)?.category || null);
+    if (multi && it) setDeptPick(deptOf(it, items));
     setDraft({ ...l }); setStep("qty");
   };
   const commit = () => {
@@ -83,7 +92,7 @@ export default function ItemPicker({ items, inv, locationId, lines, onChange, ca
 
   const crumb = (
     <div className="hstack" style={{ marginBottom: 10, gap: 4 }}>
-      <button type="button" className="btn-link" onClick={start}>Items</button>
+      <button type="button" className="btn-link" onClick={start}>{multi ? deptName(dept) : "Items"}</button>
       {cat && step !== "cat" && <><Icon name="chevron" size={14} style={{ color: "var(--faint)" }} /><button type="button" className="btn-link" onClick={() => { setProduct(null); setStep("product"); }}>{cat}</button></>}
       {product && (step === "prep" || step === "qty") && <><Icon name="chevron" size={14} style={{ color: "var(--faint)" }} /><span className="small" style={{ fontWeight: 600 }}>{product.short_name || product.name}</span></>}
     </div>
@@ -116,7 +125,10 @@ export default function ItemPicker({ items, inv, locationId, lines, onChange, ca
 
       {step === "cat" && (
         <div>
-          {lines.length > 0 && crumb}
+          {lines.length > 0 && !multi && crumb}
+          {multi && <div className="dept-switch" role="tablist" aria-label="Department">
+            {depts.map(d => <button key={d} type="button" role="tab" aria-selected={d === dept} className={cx("dept-tab", d === dept && "on")} onClick={() => pickDept(d)}>{deptName(d)}</button>)}
+          </div>}
           <p className="field-label">What are they ordering?</p>
           <div className="pills">
             {cats.map(c => <Pill key={c} on={cat === c} onClick={() => pickCat(c)}>{c}</Pill>)}
@@ -149,9 +161,9 @@ export default function ItemPicker({ items, inv, locationId, lines, onChange, ca
       {step === "prep" && product && (
         <div>
           {crumb}
-          <p className="field-label">{product.short_name || product.name} — how do they want it?</p>
+          <p className="field-label">{product.short_name || product.name} — {deptOf(product, items) === "butcher" ? "how do they want it?" : "which one?"}</p>
           <div className="pills">
-            {active.filter(c => c.parent_id === product.id).map(c => <Pill key={c.id} onClick={() => pickPrep(c)}>{c.short_name || c.name}</Pill>)}
+            {active.filter(c => c.parent_id === product.id).sort(bySort).map(c => <Pill key={c.id} onClick={() => pickPrep(c)}>{c.short_name || c.name}</Pill>)}
           </div>
         </div>
       )}

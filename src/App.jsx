@@ -4,6 +4,7 @@ import { findZebraPrinter, printZpl, buildLabels, zplForLabels, LABEL_LOGO_STYLE
 import { Button, Card, Pill, Chip, Toggle, Field, Input, Select, Textarea, PasswordInput, Banner, Loading, Empty, Modal, Icon, MadeBy, cx } from "./ui";
 import ItemPicker, { poolFor } from "./ItemPicker";
 import { monthOf, ymOf, orderSeq, orderNumberText, qtyText, qtyPrefix, lineName } from "./orderFmt";
+import { DEPTS, deptOf, deptName, deptsForStore, deptsInView, orderDepts, linesInDept } from "./departments";
 
 // Change stock counts inside the database in one step (sql/2026-11-13_atomic_stock.sql).
 // changes: { poolId: n } — negative takes off, positive gives back. Pools with no count
@@ -246,7 +247,7 @@ function labelHTML(labels) {
           </div>
         </div>
         <div class="middle-band">
-          <div class="item-row"><span class="item-lbl">ITEM</span>${p.tag ? `<span class="tag">${htmlEsc(p.tag)}</span>` : ""}</div>
+          <div class="item-row"><span class="item-lbl">${htmlEsc(p.caption || "ITEM")}</span>${p.tag ? `<span class="tag">${htmlEsc(p.tag)}</span>` : ""}</div>
           <div class="item">${htmlEsc(p.itemName)}</div>
           ${p.note ? `<div class="notes">${htmlEsc(p.note)}</div>` : ""}
         </div>
@@ -296,8 +297,9 @@ function labelHTML(labels) {
   </body></html>`;
 }
 
-function labelsFor(orders, orderItemsMap, items) {
-  return buildLabels(orders, orderItemsMap, items, LOCS, LABEL_FMT);
+// seafoodOn: { [locationId]: bool } (which stores sell Seafood). dept: "" = every department.
+function labelsFor(orders, orderItemsMap, items, seafoodOn = {}, dept = "") {
+  return buildLabels(orders, orderItemsMap, items, LOCS, LABEL_FMT, { dept, multiDept: (locId) => !!seafoodOn[locId] });
 }
 
 // Opens the browser print window. Must run inside a click (popup blockers).
@@ -401,6 +403,8 @@ export default function App() {
   const [printerIps, setPrinterIps] = useState({});
   const [paperOn, setPaperOn] = useState({});
   const [alertEmails, setAlertEmails] = useState({});
+  const [seafoodOn, setSeafoodOn] = useState({});     // { locationId: true } where the Seafood department is switched on
+  const [deptReady, setDeptReady] = useState(false);  // the database has the department columns (sql/2026-12-01_departments.sql)
   const [activeLoc, setActiveLoc] = useState("");
   const [ready, setReady] = useState(false);
   const [timeoutMin, setTimeoutMin] = useState(240);
@@ -436,11 +440,13 @@ export default function App() {
       (i.data || []).forEach(r => { invMap[`${r.location_id}_${r.item_id}`] = r.stock; });
       setInv(invMap);
       setItems(it.data || []);
-      const ipMap = {}; const paperMap = {}; const alertMap = {};
-      (pr.data || []).forEach(r => { if (r.printer_ip) ipMap[r.location_id] = r.printer_ip; paperMap[r.location_id] = !!r.paper_receipts_enabled; if (r.alert_email) alertMap[r.location_id] = r.alert_email; });
+      const ipMap = {}; const paperMap = {}; const alertMap = {}; const seaMap = {};
+      (pr.data || []).forEach(r => { if (r.printer_ip) ipMap[r.location_id] = r.printer_ip; paperMap[r.location_id] = !!r.paper_receipts_enabled; if (r.alert_email) alertMap[r.location_id] = r.alert_email; if (r.seafood_enabled) seaMap[r.location_id] = true; });
       setPrinterIps(ipMap);
       setPaperOn(paperMap);
       setAlertEmails(alertMap);
+      setSeafoodOn(seaMap);
+      setDeptReady((pr.data || []).some(r => "seafood_enabled" in r) && (it.data || []).some(r => "department" in r));
       const settings = {}; (st.data || []).forEach(r => { settings[r.key] = r.value; });
       const tmo = parseInt(settings.session_timeout_minutes ?? "240", 10);
       setTimeoutMin(Number.isFinite(tmo) ? tmo : 240);
@@ -576,12 +582,12 @@ export default function App() {
         <Button size="sm" onClick={() => { if (formBusy && !window.confirm("You have an order in progress. Refresh anyway? It will be lost.")) return; window.location.reload(); }}>Refresh now</Button>
       </div>}
       <div className="shell">
-        {view === "orders" && <Orders key={activeLoc} activeLoc={activeLoc} user={user} orders={orders} orderItemsMap={orderItemsMap} refresh={refreshOrders} inv={inv} refreshInv={refreshInv} items={items} can={can} paperOn={paperOn} />}
-        {view === "new_order" && <NewOrder key={activeLoc} activeLoc={activeLoc} user={user} orders={orders} refresh={refreshOrders} inv={inv} refreshInv={refreshInv} items={items} setView={setView} paperOn={paperOn} customers={customers} refreshCustomers={refreshCustomers} can={can} />}
+        {view === "orders" && <Orders key={activeLoc} activeLoc={activeLoc} user={user} orders={orders} orderItemsMap={orderItemsMap} refresh={refreshOrders} inv={inv} refreshInv={refreshInv} items={items} can={can} paperOn={paperOn} seafoodOn={seafoodOn} />}
+        {view === "new_order" && <NewOrder key={activeLoc} activeLoc={activeLoc} user={user} orders={orders} refresh={refreshOrders} inv={inv} refreshInv={refreshInv} items={items} setView={setView} paperOn={paperOn} customers={customers} refreshCustomers={refreshCustomers} can={can} seafoodOn={seafoodOn} />}
         {view === "customers" && <Customers customers={customers} refreshCustomers={refreshCustomers} orders={orders} orderItemsMap={orderItemsMap} items={items} activeLoc={activeLoc} />}
-        {view === "reports" && <Reports key={activeLoc} activeLoc={activeLoc} orders={orders} orderItemsMap={orderItemsMap} items={items} user={user} can={can} />}
+        {view === "reports" && <Reports key={activeLoc} activeLoc={activeLoc} orders={orders} orderItemsMap={orderItemsMap} items={items} user={user} can={can} seafoodOn={seafoodOn} />}
         {view === "inventory" && can("manager") && <Inventory activeLoc={activeLoc} can={can} inv={inv} refreshInv={refreshInv} items={items} user={user} />}
-        {view === "admin" && can("manager") && <Admin users={users} refreshUsers={refreshUsers} items={items} refreshItems={refreshItems} user={user} can={can} paperOn={paperOn} setPaperOn={setPaperOn} alertEmails={alertEmails} setAlertEmails={setAlertEmails} timeoutMin={timeoutMin} setTimeoutMin={setTimeoutMin} />}
+        {view === "admin" && can("manager") && <Admin users={users} refreshUsers={refreshUsers} items={items} refreshItems={refreshItems} user={user} can={can} paperOn={paperOn} setPaperOn={setPaperOn} alertEmails={alertEmails} setAlertEmails={setAlertEmails} timeoutMin={timeoutMin} setTimeoutMin={setTimeoutMin} seafoodOn={seafoodOn} setSeafoodOn={setSeafoodOn} deptReady={deptReady} />}
       </div>
     </div>
   );
@@ -723,9 +729,15 @@ function Nav({ user, loc, activeLoc, setActiveLoc, view, setView, can, onLogout 
   );
 }
 
-function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshInv, items, can, paperOn = {} }) {
+function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshInv, items, can, paperOn = {}, seafoodOn = {} }) {
   const [search, setSearch] = useState("");
   const [lf, setLf] = useState(activeLoc || "");
+  // Department filter — only offered where the store(s) in view sell more than one department
+  const [deptPick, setDeptPick] = useState("");
+  const viewDepts = deptsInView(seafoodOn, lf);
+  const dept = viewDepts.length > 1 && viewDepts.includes(deptPick) ? deptPick : "";
+  const inDept = (o) => !dept || linesInDept(orderItemsMap[o.id] || [], items, dept).length > 0;
+  const deptCaption = (txt) => dept ? `${txt} · ${deptName(dept)}` : txt;
   const [range, setRange] = useState("today");   // today | tomorrow | upcoming | all | date
   const [df, setDf] = useState(tod());
   const [showCancelled, setShowCancelled] = useState(false);
@@ -754,6 +766,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
         || (/^\d+$/.test(numQ) && String(orderSeq(o)) === numQ)
         || (qd.length >= 3 && (o.customer_phone || "").replace(/\D/g, "").includes(qd));
     }
+    if (!inDept(o)) return false;
     if (range === "upcoming") return o.pickup_date >= today;
     if (df) return o.pickup_date === df;
     return true;
@@ -928,7 +941,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
               </Card>
 
               <div className="stack">
-                <LabelPrint full getLabels={() => labelsFor([detail], { [detail.id]: orderItemsMap[detail.id] || [] }, items)} showStatus={can("manager")} />
+                <LabelPrint full getLabels={() => labelsFor([detail], { [detail.id]: orderItemsMap[detail.id] || [] }, items, seafoodOn)} showStatus={can("manager")} />
                 <Card tight>
                   <p className="small muted" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}><Icon name="mail" size={16} />Email receipt</p>
                   <div style={{ display: "flex", gap: 8 }}>
@@ -972,7 +985,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
                 <Field label="Pickup time"><TimeInput value={editForm.pickup_time} onChange={v => setEditForm(f => ({ ...f, pickup_time: v }))} /></Field>
               </div>
               <Field label="Items">
-                <ItemPicker items={items} inv={inv} locationId={editForm.location_id} lines={editForm.lineItems} onChange={lines => setEditForm(f => ({ ...f, lineItems: lines }))} canOverride={can("manager")} autoStart={false} />
+                <ItemPicker items={items} inv={inv} locationId={editForm.location_id} lines={editForm.lineItems} onChange={lines => setEditForm(f => ({ ...f, lineItems: lines }))} canOverride={can("manager")} autoStart={false} depts={deptsForStore(seafoodOn, editForm.location_id)} />
               </Field>
               <Field label="Order notes"><Textarea value={editForm.notes} onChange={e => setEditForm(f => ({ ...f, notes: e.target.value }))} /></Field>
               {editErr && <Banner tone="err" style={{ marginBottom: 12 }}><Icon name="alert" size={16} />{editErr}</Banner>}
@@ -997,6 +1010,10 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
           Show cancelled
         </label>
       </div>
+      {viewDepts.length > 1 && <div className="pills" style={{ marginBottom: 10 }}>
+        <Pill on={!dept} onClick={() => setDeptPick("")}>All departments</Pill>
+        {viewDepts.map(d => <Pill key={d} on={dept === d} onClick={() => setDeptPick(d)}>{deptName(d)}</Pill>)}
+      </div>}
       <div className="hstack" style={{ marginBottom: 12 }}>
         <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search all orders — name, phone, or order #" style={{ flex: 1, minWidth: 200 }} />
         {!activeLoc && <Select inline value={lf} onChange={e => setLf(e.target.value)} style={{ minWidth: 160 }}><option value="">All locations</option>{LOCS.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>}
@@ -1009,7 +1026,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
         const labelDay = df || today;
         const dayOrders = orders.filter(o => o.pickup_date === labelDay && o.status !== "cancelled" && (!lf || o.location_id === lf)).sort((a, b) => orderSeq(a) - orderSeq(b));
         return <Card tight style={{ marginBottom: 12 }}>
-          <LabelPrint all getLabels={() => labelsFor(dayOrders, orderItemsMap, items)} caption={fmtDateLongShort(labelDay)} showStatus={can("manager")} />
+          <LabelPrint all getLabels={() => labelsFor(dayOrders, orderItemsMap, items, seafoodOn, dept)} caption={deptCaption(fmtDateLongShort(labelDay))} showStatus={can("manager")} />
         </Card>;
       })()}
 
@@ -1025,18 +1042,21 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
           const lineItems = orderItemsMap[o.id] || [];
           const itemSummary = lineItems.map(li => { const item = items.find(i => i.id === li.item_id); return `${qtyPrefix(item, li.quantity)}${lineName(item, items)}`; }).join(", ");
           const showHeader = groupByDate && (idx === 0 || filtered[idx - 1].pickup_date !== o.pickup_date);
+          // Butcher-only orders look exactly as before; anything with another department gets a chip
+          const oDepts = orderDepts(lineItems, items);
+          const deptChip = oDepts.some(d => d !== "butcher") ? oDepts.map(deptName).join(" + ") : "";
           return (
             <div key={o.id}>
               {showHeader && <div className="date-head">
                 <p className="eyebrow brand">{dayLabel(o.pickup_date)}</p>
-                <LabelPrint all getLabels={() => labelsFor(filtered.filter(x => x.pickup_date === o.pickup_date && x.status !== "cancelled").sort((a, b) => orderSeq(a) - orderSeq(b)), orderItemsMap, items)} caption={fmtDateLongShort(o.pickup_date)} />
+                <LabelPrint all getLabels={() => labelsFor(filtered.filter(x => x.pickup_date === o.pickup_date && x.status !== "cancelled").sort((a, b) => orderSeq(a) - orderSeq(b)), orderItemsMap, items, seafoodOn, dept)} caption={deptCaption(fmtDateLongShort(o.pickup_date))} />
               </div>}
               <div className={cx("order-row", o.status === "cancelled" && "cancelled")} onClick={() => openDetail(o)}>
                 <span className="order-num">#{orderSeq(o)}</span>
                 <span className="order-time num">{fmtTime(o.pickup_time)}</span>
                 <span className="order-name" style={{ overflow: "hidden" }}>
                   <span className="ellipsis" style={{ display: "block" }}>{o.customer_name}{(searching || range === "all") && <span className="sub"> · {fmtDate(o.pickup_date)}</span>}{!activeLoc && <span className="sub"> · {loc?.name}</span>}</span>
-                  <span className="xs muted ellipsis" style={{ display: "block", fontWeight: 400 }}>{itemSummary}</span>
+                  <span className="xs muted ellipsis" style={{ display: "block", fontWeight: 400 }}>{deptChip && <span className="chip chip-dept" style={{ padding: "1px 7px", marginRight: 6 }}>{deptChip}</span>}{itemSummary}</span>
                 </span>
                 {o.stock_override && <Icon name="alert" size={16} style={{ color: "var(--warn)" }} />}
                 {o.status === "cancelled" && <Chip tone="cancelled">cancelled</Chip>}
@@ -1049,7 +1069,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   );
 }
 
-function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, setView, paperOn = {}, customers = [], refreshCustomers, can }) {
+function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, setView, paperOn = {}, customers = [], refreshCustomers, can, seafoodOn = {} }) {
   const locs = activeLoc ? LOCS.filter(l => l.id === activeLoc) : LOCS;
   const [locationId, setLocationId] = useState(activeLoc || locs[0]?.id || "");
   const [firstName, setFirstName] = useState("");
@@ -1311,7 +1331,7 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
       </div>
       <Field label="Customer email" hint="Required — the receipt is emailed."><Input type="email" inputMode="email" autoCapitalize="none" value={email} onChange={e => setEmail(e.target.value)} placeholder="customer@email.com" bad={!!email && !!emailProblem(email)} /></Field>
       <Field label="Items">
-        <ItemPicker items={items} inv={inv} locationId={locationId} lines={lineItems} onChange={setLineItems} canOverride={canOverride} />
+        <ItemPicker items={items} inv={inv} locationId={locationId} lines={lineItems} onChange={setLineItems} canOverride={canOverride} depts={deptsForStore(seafoodOn, locationId)} />
       </Field>
       <div className="grid2">
         <Field label="Pickup date"><Input type="date" value={pickupDate} onChange={e => setPickupDate(e.target.value)} /></Field>
@@ -1440,22 +1460,30 @@ function Customers({ customers, refreshCustomers, orders, orderItemsMap, items, 
   );
 }
 
-function Reports({ activeLoc, orders, orderItemsMap, items, user, can }) {
+function Reports({ activeLoc, orders, orderItemsMap, items, user, can, seafoodOn = {} }) {
   const [type, setType] = useState("popularity");
   const [from, setFrom] = useState(tod());
   const [to, setTo] = useState(tod());
   const [loc, setLoc] = useState(activeLoc || "");
+  // Department filter — only offered where the store(s) in view sell more than one department.
+  // With it on, both reports and the labels cover that department's lines only.
+  const [deptPick, setDeptPick] = useState("");
+  const viewDepts = deptsInView(seafoodOn, loc);
+  const dept = viewDepts.length > 1 && viewDepts.includes(deptPick) ? deptPick : "";
+  const deptLines = (o) => linesInDept(orderItemsMap[o.id] || [], items, dept);
+  const deptSuffix = dept ? ` · ${deptName(dept)}` : "";
 
   const fil = orders.filter(o => {
     if (loc && o.location_id !== loc) return false;
     if (o.pickup_date < from || o.pickup_date > to) return false;
     if (o.status === "cancelled") return false;
+    if (dept && !deptLines(o).length) return false;
     return true;
   });
 
   const popMap = {};
   fil.forEach(o => {
-    (orderItemsMap[o.id] || []).forEach(li => {
+    deptLines(o).forEach(li => {
       if (!popMap[li.item_id]) popMap[li.item_id] = { qty: 0, lines: 0 };
       popMap[li.item_id].qty += Number(li.quantity) || 1;
       popMap[li.item_id].lines += 1;
@@ -1467,7 +1495,7 @@ function Reports({ activeLoc, orders, orderItemsMap, items, user, can }) {
     .sort((a, b) => (unitRank[a.item.sold_by || "each"] - unitRank[b.item.sold_by || "each"]) || b.qty - a.qty);
   const prod = [...fil].sort((a, b) => a.location_id.localeCompare(b.location_id) || (a.pickup_date || "").localeCompare(b.pickup_date || "") || (a.pickup_time || "").localeCompare(b.pickup_time || "") || orderSeq(a) - orderSeq(b));
   // "2× Bell & Evans…" / "4 lb Chicken Cutlets" — the quantity leads so the butcher reads it first.
-  const prodLines = (o) => (orderItemsMap[o.id] || []).map(li => {
+  const prodLines = (o) => deptLines(o).map(li => {
     const it = items.find(i => i.id === li.item_id);
     const q = qtyText(it, li.quantity, { times: "" });
     const lead = (it?.sold_by || "each") === "each" ? `${q}×` : q;
@@ -1546,7 +1574,7 @@ function Reports({ activeLoc, orders, orderItemsMap, items, user, can }) {
     openPrint(`<!DOCTYPE html><html><head><title>Popularity Report</title><style>${printCss}</style></head><body>
       <img src="${logoUrl}" class="logo" />
       <h2>Popularity Report — Iavarone Bros.</h2>
-      <p class="sub">Pickup: ${rangeText} · ${ln}</p>
+      <p class="sub">Pickup: ${rangeText} · ${ln}${deptSuffix}</p>
       <table><thead><tr><th>Qty</th><th>Item</th><th>Orders</th></tr></thead><tbody>
         ${pop.map(r => `<tr><td>${qtyText(r.item, r.qty, { times: "" })}</td><td>${r.item.name}</td><td>${r.lines}</td></tr>`).join("")}
       </tbody></table>
@@ -1560,7 +1588,7 @@ function Reports({ activeLoc, orders, orderItemsMap, items, user, can }) {
     openPrint(`<!DOCTYPE html><html><head><title>Production</title><style>${printCss}</style></head><body>
       <img src="${logoUrl}" class="logo" />
       <h2>Production Report — Iavarone Bros.</h2>
-      <p class="sub">Pickup: ${rangeText} · ${ln}</p>
+      <p class="sub">Pickup: ${rangeText} · ${ln}${deptSuffix}</p>
       <table><thead><tr>
         <th>Order</th><th>Location</th><th>Customer</th><th>Phone</th><th>Items</th><th>Pickup</th><th>Order notes</th>
       </tr></thead><tbody>
@@ -1582,6 +1610,10 @@ function Reports({ activeLoc, orders, orderItemsMap, items, user, can }) {
       <div className="pills" style={{ marginBottom: 12 }}>
         {[["popularity", "Popularity"], ["production", "Production"], ["contacts", "Contact list"]].map(([v, l]) => <Pill key={v} on={type === v} onClick={() => setType(v)}>{l}</Pill>)}
       </div>
+      {type !== "contacts" && viewDepts.length > 1 && <div className="pills" style={{ marginBottom: 12 }}>
+        <Pill on={!dept} onClick={() => setDeptPick("")}>All departments</Pill>
+        {viewDepts.map(d => <Pill key={d} on={dept === d} onClick={() => setDeptPick(d)}>{deptName(d)}</Pill>)}
+      </div>}
       {type !== "contacts" && <div className="hstack" style={{ marginBottom: 12 }}>
         {!activeLoc && <Select inline value={loc} onChange={e => setLoc(e.target.value)} style={{ minWidth: 160 }}><option value="">All locations</option>{LOCS.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>}
         <Input type="date" inline value={from} onChange={e => setFrom(e.target.value)} />
@@ -1590,11 +1622,11 @@ function Reports({ activeLoc, orders, orderItemsMap, items, user, can }) {
         {type === "popularity" && <Button icon="printer" onClick={printPop}>Print</Button>}
         {type === "production" && <>
           <Button icon="printer" onClick={printProd}>Print</Button>
-          <LabelPrint all getLabels={() => labelsFor(prod, orderItemsMap, items)} caption={from === to ? fmtDateLongShort(from) : `${fmtDate(from)} – ${fmtDate(to)}`} showStatus={can("manager")} />
+          <LabelPrint all getLabels={() => labelsFor(prod, orderItemsMap, items, seafoodOn, dept)} caption={`${from === to ? fmtDateLongShort(from) : `${fmtDate(from)} – ${fmtDate(to)}`}${deptSuffix}`} showStatus={can("manager")} />
         </>}
       </div>}
       {type === "popularity" && <div>
-        <p className="small muted" style={{ marginBottom: 10 }}>{fil.length} orders · pickup {rangeText}</p>
+        <p className="small muted" style={{ marginBottom: 10 }}>{fil.length} orders · pickup {rangeText}{deptSuffix}</p>
         {pop.length === 0 ? <Empty>No orders in this range.</Empty> :
           pop.map(r => <Card key={r.item.id} tight style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 14 }}>
             <span className="order-num" style={{ minWidth: 72, fontSize: 20, textAlign: "right" }}>{qtyText(r.item, r.qty, { times: "" })}</span>
@@ -1814,7 +1846,7 @@ function BackupsAdmin() {
   </div>;
 }
 
-function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = {}, setPaperOn, alertEmails = {}, setAlertEmails, timeoutMin = 240, setTimeoutMin }) {
+function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = {}, setPaperOn, alertEmails = {}, setAlertEmails, timeoutMin = 240, setTimeoutMin, seafoodOn = {}, setSeafoodOn, deptReady = false }) {
   const saveTimeout = async (v) => {
     const prev = timeoutMin; setTimeoutMin(v);
     const { error } = await supabase.from("app_settings").upsert({ key: "session_timeout_minutes", value: String(v), updated_at: new Date().toISOString() }, { onConflict: "key" });
@@ -1841,8 +1873,12 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("clerk");
   const [locationId, setLocationId] = useState(user.location_id);
-  const [ni, setNi] = useState({ name: "", short_name: "", category: "", parent_id: "", sold_by: "each", label_mode: "default", tracked: false });
+  const [ni, setNi] = useState({ name: "", short_name: "", category: "", parent_id: "", sold_by: "each", label_mode: "default", tracked: false, department: "butcher" });
   const categories = [...new Set(items.map(i => i.category).filter(Boolean))].sort();
+  // Departments show in Admin → Items once the database has them and there is something
+  // other than Butcher to manage (a seafood item exists or a store has Seafood on).
+  const showDepts = deptReady && (items.some(i => deptOf(i, items) !== "butcher") || Object.values(seafoodOn).some(Boolean));
+  const [itemDept, setItemDept] = useState("");   // Items list filter: "" = all
   const [ue, setUe] = useState("");
   const [ie, setIe] = useState("");
   const [editingUser, setEditingUser] = useState(null);
@@ -1867,7 +1903,7 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
   useEffect(() => { loadGmailTokens(); }, []);
 
   const parentItems = items.filter(i => !i.parent_id);
-  const grouped = parentItems.map(parent => ({
+  const grouped = parentItems.filter(p => !showDepts || !itemDept || deptOf(p, items) === itemDept).map(parent => ({
     parent,
     children: items.filter(i => i.parent_id === parent.id)
   }));
@@ -1917,10 +1953,12 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
       category: ni.parent_id ? (items.find(i => i.id === ni.parent_id)?.category || null) : (ni.category.trim() || "Other"),
       short_name: ni.short_name.trim() || null,
       tracked: !ni.parent_id && !!ni.tracked,
+      // A choice always sits in its parent's department
+      ...(deptReady ? { department: ni.parent_id ? deptOf(items.find(i => i.id === ni.parent_id), items) : (ni.department || "butcher") } : {}),
     });
     if (error) { setIe(error.message); return; }
     await refreshItems();
-    setNi({ name: "", short_name: "", category: "", parent_id: "", sold_by: "each", label_mode: "default", tracked: false }); setIe("");
+    setNi(f => ({ name: "", short_name: "", category: "", parent_id: "", sold_by: "each", label_mode: "default", tracked: false, department: f.department || "butcher" })); setIe("");
   };
 
   const saveEditItem = async () => {
@@ -1933,8 +1971,13 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
       category: editingItem.parent_id ? (items.find(i => i.id === editingItem.parent_id)?.category || null) : ((editingItem.category || "").trim() || "Other"),
       short_name: (editingItem.short_name || "").trim() || null,
       tracked: !editingItem.parent_id && !!editingItem.tracked,
+      ...(deptReady ? { department: editingItem.parent_id ? deptOf(items.find(i => i.id === editingItem.parent_id), items) : (editingItem.department || "butcher") } : {}),
     }).eq("id", editingItem.id);
     if (error) { alert(`Couldn't save item: ${error.message}`); return; }
+    // Moving a product to another department takes its choices with it
+    if (deptReady && !editingItem.parent_id && items.some(i => i.parent_id === editingItem.id)) {
+      await supabase.from("items").update({ department: editingItem.department || "butcher" }).eq("parent_id", editingItem.id);
+    }
     await refreshItems();
     setEditingItem(null);
   };
@@ -2061,6 +2104,7 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
               </Select>
             </Field>
           </div>
+          {showDepts && !ni.parent_id && <Field label="Department" hint="Which counter's menu this item appears on"><Select value={ni.department || "butcher"} onChange={e => setNi(f => ({ ...f, department: e.target.value }))} style={{ maxWidth: 320 }}>{DEPTS.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>}
           {!ni.parent_id && <div className="grid2">
             <Field label="Category" hint="First pill the clerk taps"><Input list="cat-list" value={ni.category} onChange={e => setNi(f => ({ ...f, category: e.target.value }))} placeholder="Turkeys, Turkey Breast, Chop Meat, Other" /><datalist id="cat-list">{categories.map(c => <option key={c} value={c} />)}</datalist></Field>
             <Field label="Inventory"><label className="toggle" style={{ marginTop: 2 }}><Toggle on={!!ni.tracked} onChange={v => setNi(f => ({ ...f, tracked: v }))} label={ni.tracked ? "Counted — sells out" : "Not counted"} /></label></Field>
@@ -2070,6 +2114,10 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
           <Button variant="primary" icon="plus" onClick={addI}>Add item</Button>
         </Card>
 
+        {showDepts && <div className="pills" style={{ marginBottom: 12 }}>
+          <Pill on={!itemDept} onClick={() => setItemDept("")}>All departments</Pill>
+          {DEPTS.map(d => <Pill key={d.id} on={itemDept === d.id} count={parentItems.filter(p => deptOf(p, items) === d.id).length} onClick={() => setItemDept(d.id)}>{d.name}</Pill>)}
+        </div>}
         {grouped.map(({ parent, children }) => (
           <Card key={parent.id} tight style={{ marginBottom: 8, opacity: parent.active === false ? 0.5 : 1 }}>
             {editingItem?.id === parent.id ? (
@@ -2079,6 +2127,7 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
                   <Field label="Pill label"><Input value={editingItem.short_name || ""} onChange={e => setEditingItem(f => ({ ...f, short_name: e.target.value }))} /></Field>
                   <Field label="Category"><Input list="cat-list" value={editingItem.category || ""} onChange={e => setEditingItem(f => ({ ...f, category: e.target.value }))} /></Field>
                 </div>
+                {showDepts && <Field label="Department"><Select value={editingItem.department || "butcher"} onChange={e => setEditingItem(f => ({ ...f, department: e.target.value }))} style={{ maxWidth: 320 }}>{DEPTS.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>}
                 <Field label="Inventory"><Toggle on={!!editingItem.tracked} onChange={v => setEditingItem(f => ({ ...f, tracked: v }))} label={editingItem.tracked ? "Counted — sells out when the pool hits 0" : "Not counted — always orderable"} /></Field>
                 <ItemLabelFields value={editingItem} onChange={ch => setEditingItem(f => ({ ...f, ...ch }))} />
                 <div className="hstack">
@@ -2090,7 +2139,7 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
                 <div style={{ minWidth: 0 }}>
                   <p style={{ fontWeight: children.length > 0 ? 600 : 500 }}>{parent.name} {parent.short_name && <span className="muted" style={{ fontWeight: 400 }}>· pill: {parent.short_name}</span>}</p>
-                  <p className="xs muted">{parent.category || "Other"}{children.length > 0 ? " · shared pool" : ""}{parent.tracked ? " · counted" : ""}</p>
+                  <p className="xs muted">{showDepts ? `${deptName(deptOf(parent, items))} · ` : ""}{parent.category || "Other"}{children.length > 0 ? (deptOf(parent, items) === "butcher" ? " · shared pool" : ` · ${children.length} choices`) : ""}{parent.tracked ? " · counted" : ""}</p>
                   <p className="xs faint">{labelRuleText(parent)}</p>
                 </div>
                 <div className="hstack" style={{ flexWrap: "nowrap" }}>
@@ -2146,7 +2195,7 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
           {timeoutMin === 0 && <p className="xs warn">On a shared counter iPad, "Never" means the last person's PIN stays on every order until someone taps Sign out.</p>}
         </Card>
         <p className="small muted" style={{ marginBottom: 14 }}>
-          Email is the default receipt. <b>Paper receipts</b> adds a Print button on the confirmation screen (needs the store's relay running). The <b>alert email</b> gets a message whenever a manager overrides a sold-out item.
+          Email is the default receipt. <b>Paper receipts</b> adds a Print button on the confirmation screen (needs the store's relay running). The <b>alert email</b> gets a message whenever a manager overrides a sold-out item.{deptReady ? <> <b>Seafood department</b> adds the seafood menu to that store's order screen; with it off the store sees butcher items only.</> : null}
         </p>
         {LOCS.map(loc => {
           const currentAlert = alertEmails[loc.id] || "";
@@ -2166,6 +2215,13 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
             const { error } = await supabase.from("printer_settings").upsert({ location_id: loc.id, paper_receipts_enabled: next }, { onConflict: "location_id" });
             if (error) { setPaperOn(p => ({ ...p, [loc.id]: paper })); alert("Could not save: " + error.message); }
           };
+          const seafood = !!seafoodOn[loc.id];
+          const toggleSeafood = async (next) => {
+            if (next && !window.confirm(`Turn the Seafood department ON at ${loc.name}?\n\nClerks there will see a Butcher / Seafood switch when adding items to an order.`)) return;
+            setSeafoodOn(p => ({ ...p, [loc.id]: next }));
+            const { error } = await supabase.from("printer_settings").upsert({ location_id: loc.id, seafood_enabled: next }, { onConflict: "location_id" });
+            if (error) { setSeafoodOn(p => ({ ...p, [loc.id]: seafood })); alert("Could not save: " + error.message); }
+          };
           const testPrint = async () => {
             setTestMsg(m => ({ ...m, [loc.id]: "Sending test…" }));
             const sample = { id: "test", location_id: loc.id, customer_name: "Test Print", customer_phone: loc.phone, order_date: tod(), order_time: nowT(), pickup_date: tod(), pickup_time: "12:00", notes: "This is a test from Admin → Store settings.", order_seq: 0, daily_number: 0, invoice_number: 0, taken_by: user.name, status: "pending" };
@@ -2181,6 +2237,7 @@ function Admin({ users, refreshUsers, items, refreshItems, user, can, paperOn = 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
                 <p style={{ fontWeight: 600 }}>{loc.name}</p>
                 <div className="hstack">
+                  {deptReady && <Toggle on={seafood} onChange={toggleSeafood} label={`Seafood department ${seafood ? "on" : "off"}`} />}
                   <Toggle on={paper} onChange={togglePaper} label={`Paper receipts ${paper ? "on" : "off"}`} />
                   {paper && <Button size="sm" icon="printer" onClick={testPrint}>Test print</Button>}
                 </div>

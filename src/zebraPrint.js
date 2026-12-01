@@ -1,3 +1,4 @@
+import { deptOf, deptName, orderDepts, linesInDept } from './departments'
 // Zebra GK420t label printing via Zebra Browser Print (ZPL, no print dialog).
 // Layout facts come from the OrderHQ handoff (10/28/26), proven on real paper:
 //   203 dpi, 4.25 x 2.75 in stock feeding the WIDE way (no rotation),
@@ -71,14 +72,24 @@ const monthOf = (d) => MONTHS[parseInt(String(d || '').slice(5, 7), 10) - 1] || 
 
 // Expand orders into one payload per physical label.
 // fmt = { date: fn(yyyy-mm-dd), time: fn(hh:mm) }
-export function buildLabels(orders, orderItemsMap, items, locs, fmt) {
+// opts.dept: print only that department's lines (the stack handed to one counter).
+// opts.multiDept(locationId): true at stores that sell more than one department. There
+//   (and on any order holding a non-butcher item) the small "ITEM" caption names the
+//   department and flags an order that also has items at the other counter, e.g.
+//   "SEAFOOD · ALSO BUTCHER". Everywhere else the label is exactly as before.
+export function buildLabels(orders, orderItemsMap, items, locs, fmt, opts = {}) {
   const out = []
   for (const o of orders) {
     const loc = locs.find(l => l.id === o.location_id)
+    const allLines = orderItemsMap[o.id] || []
+    const inOrder = orderDepts(allLines, items)
+    const showDept = !!(opts.multiDept && opts.multiDept(o.location_id)) || inOrder.some(d => d !== 'butcher')
     let first = true
-    for (const li of (orderItemsMap[o.id] || [])) {
+    for (const li of linesInDept(allLines, items, opts.dept)) {
       const item = items.find(i => i.id === li.item_id)
       const n = labelCountFor(item, li.quantity)
+      const dept = deptOf(item, items)
+      const others = inOrder.filter(d => d !== dept).map(d => deptName(d).toUpperCase())
       // Item note goes on that item's label(s); the order-level note only on the
       // first label of the order so it isn't repeated on every piece.
       const base = {
@@ -86,6 +97,7 @@ export function buildLabels(orders, orderItemsMap, items, locs, fmt) {
         month: monthOf(o.pickup_date),
         dailyNumber: o.daily_number ?? o.order_seq ?? '',   // the number the customer was given
         itemName: item?.name || '',
+        caption: showDept ? `${deptName(dept).toUpperCase()}${others.length ? ` · ALSO ${others.join(' + ')}` : ''}` : 'ITEM',
         note: li.note || '',
         pickup: `${fmt.date(o.pickup_date)} ${fmt.time(o.pickup_time)}`.trim(),
         phone: o.customer_phone || '',
@@ -252,7 +264,7 @@ export function zplForLabel(p) {
   // ---- item section: between the two rules ----
   const yMax = rule2Y - dots(0.04)
   let y = rule1Y + dots(0.07)
-  text(M, y, 7.5, 'ITEM', true)
+  text(M, y, 7.5, p.caption || 'ITEM', true)
   if (p.tag) {
     const tf = fitOneLine(p.tag, [12], 1.5)
     const tagW = Math.round(measureIn(tf.text, 12) * DPI)

@@ -239,3 +239,10 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--brand); 
 .order-hero .mon { font-size: var(--fs-xs); letter-spacing: 1.5px; text-transform: uppercase; color: var(--brand); font-weight: 700; }
 .item-line { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px dotted var(--line); }
 .item-line:last-child { border-bottom: none; }
+
+/* Department switch at the top of the item picker (only at stores with more than one department) */
+.dept-switch { display: flex; gap: 0; margin-bottom: 12px; border: 1.5px solid var(--brand); border-radius: 12px; overflow: hidden; }
+.dept-tab { flex: 1; min-height: 46px; padding: 8px 12px; background: #fff; color: var(--brand); border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+.dept-tab + .dept-tab { border-left: 1.5px solid var(--brand); }
+.dept-tab.on { background: var(--brand); color: #fff; }
+.chip-dept { background: var(--brand-tint); color: var(--brand); }
