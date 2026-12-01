@@ -24,7 +24,7 @@ _Last updated: December 1, 2026 (seafood department section; the rest is from No
 8. Butcher App only — never touch OrderHQ resources from this project. Explain outcomes to Mike in
    plain English; give numbered one-action steps for anything he must do.
 
-## Seafood department (built Dec 1, 2026 — branch `seafood-department`, NOT live until Mike says go)
+## Seafood department (live on `main` Dec 1, 2026 — Seafood is ON at Woodbury only, for review)
 
 **What it is.** One app, two departments. Every item has a department (`items.department`,
 everything existing = `butcher`). A store sells Seafood only when switched on in
@@ -59,15 +59,20 @@ pre-department code). Plan + Chris's approval sheet: Claude project doc
 - Crab meat, kabobs, stuffed items, smoked eels, platters: sold each. "Seven Fishes": one item, sold each.
 - Kabobs: Plain / Marinated (marinade not named).
 
-**Go-live order (each step only on Mike's go)**
-1. Run `sql/2026-12-01_departments.sql` (additive; snapshots `items` and `printer_settings` into the
-   `backup` schema first). The live app ignores the new columns.
-2. Fast-forward `main` to `seafood-department`; confirm the Vercel production deploy is READY. Nothing
-   visible changes for any store.
-3. Run `sql/2026-12-01_seafood_menu.sql`. Still invisible (Seafood is off everywhere). Never run this
-   before step 2 — the older app would show seafood on the butcher menu.
-4. Admin → Store settings → turn Seafood on for Woodbury (not live) and review. Then the first real store.
-5. After the next 2 AM backup, re-run the restore test (`docs/RESTORE.md`) — the table structure changed.
+**Go-live, Dec 1, 2026 (Mike said go at 11:49 AM)**
+1. Done — `sql/2026-12-01_departments.sql` applied (additive; `items` and `printer_settings` were
+   snapshotted into the `backup` schema first). Orders and order lines verified unchanged by checksum.
+2. Done — `main` fast-forwarded to the seafood code. Stores with Seafood off see no change.
+3. Done — `sql/2026-12-01_seafood_menu.sql` loaded (57 products + 46 choices). Must only ever run
+   against department-aware code: older code would show seafood on the butcher menu.
+4. Done — Seafood switched ON at **Woodbury only** (not a live store) for Mike and Chris to review.
+   Wantagh, Garden City, Maspeth and New Hyde Park are OFF and look exactly as before.
+
+**Still to do**
+- Mike/Chris review the menu at Woodbury; print one test label there (new caption not yet on paper).
+- Chris's marked-up approval sheet → fix names, units and choices in Admin → Items.
+- Turning Seafood on at a real store is Mike's call (Admin → Store settings, admins only).
+- After the next 2 AM backup, re-run the restore test (`docs/RESTORE.md`) — the table structure changed.
 
 **Restore points.** Code: branch `backup/pre-seafood-2026-12-01` = `main` at `7e8e104`; the previous
 production deploy is a one-click rollback in Vercel. Data: nightly Drive backup (Dec 1, 2:05 AM, 264
