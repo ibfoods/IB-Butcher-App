@@ -55,8 +55,8 @@ vi.mock("../src/supabase", () => {
 });
 import App from "../src/App";
 
-const start = async (view, withDept = true, activeLoc = "woodbury") => {
-  db = makeDb({ withDept }); writes = [];
+const start = async (view, withDept = true, activeLoc = "woodbury", tweak = null) => {
+  db = makeDb({ withDept }); writes = []; if (tweak) tweak(db);
   localStorage.setItem("ib_session_v1", JSON.stringify({ userId: "u1", activeLoc, view, last: Date.now() }));
   const r = render(<App />);
   await waitFor(() => expect(document.querySelector(".nav")).toBeTruthy());
@@ -107,6 +107,26 @@ describe("Orders screen", () => {
     expect(pills()).not.toContain("All departments");
     expect(document.body.textContent).not.toMatch(/Seafood/);
     expect(labelBtn()).toMatch(/Print all 2 labels/);
+  });
+});
+
+describe("Orders screen — This Month pill", () => {
+  it("shows every pickup this calendar month (past days included), nothing from other months", async () => {
+    const ym = today.slice(0, 7);
+    const [y, m] = ym.split("-").map(Number);
+    const next = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-05`;
+    const prev = `${m === 1 ? y - 1 : y}-${String(m === 1 ? 12 : m - 1).padStart(2, "0")}-20`;
+    await start("orders", false, "woodbury", (d) => {
+      d.orders.push({ ...d.orders[0], id: "m1", customer_name: "First Of Month", pickup_date: `${ym}-01`, order_seq: 11, daily_number: 11 });
+      d.orders.push({ ...d.orders[0], id: "m2", customer_name: "Next Month", pickup_date: next, order_seq: 12, daily_number: 12 });
+      d.orders.push({ ...d.orders[0], id: "m3", customer_name: "Last Month", pickup_date: prev, order_seq: 13, daily_number: 13 });
+    });
+    expect(pills().slice(0, 5)).toEqual(["Today", "Tomorrow", "Upcoming", "This Month", "All"]);
+    fireEvent.click(screen.getByRole("button", { name: "This Month" }));
+    const names = rows().join("|");
+    expect(names).toMatch(/First Of Month/); expect(names).toMatch(/Butcher Only/);
+    expect(names).not.toMatch(/Next Month|Last Month/);
+    expect(document.body.textContent).toMatch(/orders? this month/);
   });
 });
 

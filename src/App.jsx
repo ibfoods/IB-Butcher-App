@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase, setToken, getToken, tokenClaims, api } from "./supabase";
+import { linkCustomer } from "./customerLink";
 import { findZebraPrinter, printZpl, buildLabels, zplForLabels, LABEL_LOGO_STYLE } from "./zebraPrint";
 import { Button, Card, Pill, Chip, Toggle, Field, Input, Select, Textarea, PasswordInput, Banner, Loading, Empty, Modal, Icon, MadeBy, cx } from "./ui";
 import ItemPicker, { poolFor } from "./ItemPicker";
@@ -738,7 +739,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   const dept = viewDepts.length > 1 && viewDepts.includes(deptPick) ? deptPick : "";
   const inDept = (o) => !dept || linesInDept(orderItemsMap[o.id] || [], items, dept).length > 0;
   const deptCaption = (txt) => dept ? `${txt} · ${deptName(dept)}` : txt;
-  const [range, setRange] = useState("today");   // today | tomorrow | upcoming | all | date
+  const [range, setRange] = useState("today");   // today | tomorrow | upcoming | month | all | date
   const [df, setDf] = useState(tod());
   const [showCancelled, setShowCancelled] = useState(false);
   const addDays = (d, n) => { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() + n); return ymd(x); };
@@ -768,13 +769,14 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
     }
     if (!inDept(o)) return false;
     if (range === "upcoming") return o.pickup_date >= today;
+    if (range === "month") return (o.pickup_date || "").slice(0, 7) === today.slice(0, 7);
     if (df) return o.pickup_date === df;
     return true;
   }).sort((a, b) => {
     if (searching || range === "all") return (b.pickup_date || "").localeCompare(a.pickup_date || "") || (b.created_at || "").localeCompare(a.created_at || "");
     return (a.pickup_date || "").localeCompare(b.pickup_date || "") || (a.pickup_time || "").localeCompare(b.pickup_time || "") || orderSeq(a) - orderSeq(b);
   });
-  const groupByDate = !searching && (range === "upcoming" || range === "all");
+  const groupByDate = !searching && (range === "upcoming" || range === "month" || range === "all");
   const cancelledCount = filtered.filter(o => o.status === "cancelled").length;
 
   const openDetail = (o) => { setDetail(o); setEditing(false); setEditForm(null); setEditErr(""); setShowMeta(false); setDetailEmail(o.customer_email || ""); setDetailEmailStatus(""); };
@@ -1000,7 +1002,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
 
       {/* Range pills + search */}
       <div className="pills" style={{ marginBottom: 10 }}>
-        {[["today", "Today"], ["tomorrow", "Tomorrow"], ["upcoming", "Upcoming"], ["all", "All"]].map(([r, lbl]) => (
+        {[["today", "Today"], ["tomorrow", "Tomorrow"], ["upcoming", "Upcoming"], ["month", "This Month"], ["all", "All"]].map(([r, lbl]) => (
           <Pill key={r} on={range === r && !searching} onClick={() => { setSearch(""); pickRange(r); }}>{lbl}</Pill>
         ))}
         <Input type="date" inline value={df} onChange={e => { setSearch(""); pickDate(e.target.value); }} style={{ minHeight: 40, padding: "6px 10px", borderRadius: 20, fontSize: 14, color: range === "date" ? "var(--brand)" : "var(--muted)" }} />
@@ -1020,7 +1022,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
       </div>
 
       {/* Print all labels for the day — its own bar so it can't be missed */}
-      {!searching && (range === "upcoming" || range === "all") && can("manager") &&
+      {!searching && (range === "upcoming" || range === "month" || range === "all") && can("manager") &&
         <LabelPrint statusOnly showStatus style={{ marginBottom: 8 }} />}
       {!searching && (range === "today" || range === "tomorrow" || range === "date") && (() => {
         const labelDay = df || today;
@@ -1032,7 +1034,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
 
       {/* Summary line */}
       <p className="small muted" style={{ marginBottom: 8 }}>
-        {searching ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}` : `${filtered.length} order${filtered.length === 1 ? "" : "s"}${range === "today" ? " today" : range === "tomorrow" ? " tomorrow" : range === "date" ? ` on ${fmtDate(df)}` : range === "upcoming" ? " upcoming" : ""}`}
+        {searching ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}` : `${filtered.length} order${filtered.length === 1 ? "" : "s"}${range === "today" ? " today" : range === "tomorrow" ? " tomorrow" : range === "date" ? ` on ${fmtDate(df)}` : range === "upcoming" ? " upcoming" : range === "month" ? " this month" : ""}`}
         {cancelledCount ? ` · ${cancelledCount} cancelled` : ""}
       </p>
 
@@ -1190,19 +1192,13 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
         created_at: new Date().toISOString()
       };
 
-      // Create or update the customer record (phone is the key) and link the order
+      // Create or update the customer record (phone is the key) and link the order — see customerLink.js
       try {
-        const d = digits(phone);
-        const existing = customers.find(c => c.phone_digits === d);
-        const custPayload = { phone, name: customerName, first_name: firstName.trim(), last_name: lastName.trim(), email: email.trim() || existing?.email || null, updated_at: new Date().toISOString() };
-        if (existing) {
-          await supabase.from("customers").update(custPayload).eq("id", existing.id);
-          newOrder.customer_id = existing.id;
-        } else {
-          const { data: created } = await supabase.from("customers").insert({ ...custPayload, home_location_id: locationId }).select("id").single();
-          if (created) newOrder.customer_id = created.id;
-        }
+        const cid = await linkCustomer(supabase, { phoneDigits: digits(phone), phone, firstName: firstName.trim(), lastName: lastName.trim(), email: email.trim(), locationId });
+        if (cid) newOrder.customer_id = cid;
       } catch (e) { console.error("customer upsert failed", e); }
+      // If the link still failed, the order is saved anyway (never hold up the counter);
+      // the 6 AM daily check lists any order that isn't linked to a customer.
 
       const { error: insErr } = await supabase.from("orders").insert(newOrder);
       if (insErr) throw new Error(insErr.message);
