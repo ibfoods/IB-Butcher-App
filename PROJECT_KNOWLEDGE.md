@@ -63,6 +63,9 @@ Search ignores the Butcher / Seafood pill on purpose (don't hide half a customer
 lines in `detail` — restore from there), receipt emailed / failed (with the address). Shown in the order
 window under Details. Logged after the action succeeds; a log failure never blocks the action.
 Why: Dec 19 a manager permanently deleted Wantagh #207 (Eirene Hekimian) and nothing said who.
+**Deleting an order is admins only** (Mike, Chris) since Dec 20 — managers use Cancel order. Two Wantagh
+Christmas orders (#207, #240) were deleted outright Dec 19–20. The database still lets any signed-in user
+delete (only the button is hidden); locking that at the database is a to-do for after Christmas.
 
 **Save errors** (`src/netError.js`). Place order tracks how far the save got: nothing saved → "Order NOT
 saved — check the Wi-Fi and tap Place order again"; order sent when the connection dropped → "MAY OR MAY

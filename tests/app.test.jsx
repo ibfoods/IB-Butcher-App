@@ -57,7 +57,7 @@ vi.mock("../src/supabase", () => {
   return {
     supabase: { from: chain, rpc: () => Promise.resolve({ data: { ok: true, stock: {} }, error: null }) },
     setToken: () => {}, getToken: () => "t",
-    tokenClaims: () => ({ sub: "u1", name: "Mike B", app_role: "master_admin", location_id: "woodbury", exp: Date.now() / 1000 + 86400 }),
+    tokenClaims: () => ({ sub: "u1", name: "Mike B", app_role: globalThis.__testRole || "master_admin", location_id: "woodbury", exp: Date.now() / 1000 + 86400 }),
     api: () => Promise.resolve({}),
   };
 });
@@ -249,6 +249,21 @@ describe("Order activity log", () => {
     expect(document.body.textContent).toMatch(/Kenny Moscato · Placed/);
     expect(document.body.textContent).toMatch(/Chris Iavarone · Edited — pickup time: 10:00 → 15:30/);
     expect(document.body.textContent).toMatch(/Receipt emailed — to chris@ibfoods\.com/);
+  });
+
+  it("managers can cancel but not delete; admins can delete", async () => {
+    globalThis.__testRole = "manager";
+    try {
+      await start("orders", false);
+      openRow(0);
+      expect(screen.getByRole("button", { name: "Cancel order" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Delete order/ })).toBeNull();
+      cleanup();
+      globalThis.__testRole = "admin";
+      await start("orders", false);
+      openRow(0);
+      expect(screen.getByRole("button", { name: /Delete order \(admins only\)/ })).toBeTruthy();
+    } finally { delete globalThis.__testRole; }
   });
 
   it("no table yet: cancelling works exactly as before", async () => {

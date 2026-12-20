@@ -1092,6 +1092,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   };
 
   const deleteOrder = async id => {
+    if (!can("admin")) return;
     if (!confirm("Permanently delete this order? This cannot be undone. Items go back into inventory.")) return;
     const o = orders.find(x => x.id === id);
     // Cancelled orders already gave their items back — don't give them back twice
@@ -1189,9 +1190,10 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
                   <span style={{ fontWeight: 600 }}>History</span>
                   {history.map(h => <span key={h.id}>{fmtWhen(h.at)} · {h.by_name || "?"} · <b>{ACTIONS[h.action] || h.action}</b>{describeActivity(h) ? ` — ${describeActivity(h)}` : ""}</span>)}
                 </div>}
-                {can("manager") && (
+                {/* Admins only (Dec 20, 2026): managers cancel instead — a cancelled order stays visible. */}
+                {can("admin") && (
                   <div style={{ paddingTop: 10, borderTop: "1px dashed var(--line)" }}>
-                    <Button variant="danger" full icon="trash" onClick={() => deleteOrder(detail.id)}>Delete order (managers only)</Button>
+                    <Button variant="danger" full icon="trash" onClick={() => deleteOrder(detail.id)}>Delete order (admins only)</Button>
                   </div>
                 )}
               </div>
