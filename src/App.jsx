@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase, setToken, getToken, tokenClaims, api } from "./supabase";
 import { linkCustomer } from "./customerLink";
+import { fetchAll } from "./fetchAll";
 import { findZebraPrinter, printZpl, buildLabels, zplForLabels, LABEL_LOGO_STYLE } from "./zebraPrint";
 import { Button, Card, Pill, Chip, Toggle, Field, Input, Select, Textarea, PasswordInput, Banner, Loading, Empty, Modal, Icon, MadeBy, cx } from "./ui";
 import ItemPicker, { poolFor } from "./ItemPicker";
@@ -419,12 +420,12 @@ export default function App() {
       const mgr = ["manager", "admin", "master_admin"].includes(claims?.app_role);
       const [u, o, oi, i, it, pr, cu, st] = await Promise.all([
         mgr ? supabase.from("staff").select("*") : Promise.resolve({ data: [] }),
-        supabase.from("orders").select("*"),
-        supabase.from("order_items").select("*"),
+        fetchAll(supabase, "orders"),          // fetchAll: every row, not just the first 1,000
+        fetchAll(supabase, "order_items"),
         supabase.from("inventory").select("*"),
         supabase.from("items").select("*"),
         supabase.from("printer_settings").select("*"),
-        supabase.from("customers").select("*"),
+        fetchAll(supabase, "customers"),
         supabase.from("app_settings").select("*"),
       ]);
       const failed = [u, o, oi, i, it, pr, cu, st].find(r => r.error);
@@ -502,10 +503,9 @@ export default function App() {
   }, [user, ready, timeoutMin]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshOrders = useCallback(async () => {
-    const { data: o } = await supabase.from("orders").select("*");
-    const { data: oi } = await supabase.from("order_items").select("*");
-    setOrders(o || []);
-    setOrderItems(oi || []);
+    const [{ data: o }, { data: oi }] = await Promise.all([fetchAll(supabase, "orders"), fetchAll(supabase, "order_items")]);
+    // A failed read keeps what is on screen instead of blanking the list
+    if (o && oi) { setOrders(o); setOrderItems(oi); }
   }, []);
   const refreshInv = useCallback(async () => {
     const { data } = await supabase.from("inventory").select("*");
@@ -514,7 +514,7 @@ export default function App() {
     setInv(m);
   }, []);
   const refreshItems = useCallback(async () => { const { data } = await supabase.from("items").select("*"); setItems(data || []); }, []);
-  const refreshCustomers = useCallback(async () => { const { data } = await supabase.from("customers").select("*"); setCustomers(data || []); }, []);
+  const refreshCustomers = useCallback(async () => { const { data } = await fetchAll(supabase, "customers"); if (data) setCustomers(data); }, []);
   const refreshUsers = useCallback(async () => { const { data } = await supabase.from("staff").select("*"); setUsers(data || []); }, []);
 
   const orderItemsMap = {};

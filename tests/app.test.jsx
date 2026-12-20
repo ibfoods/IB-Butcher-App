@@ -37,7 +37,7 @@ vi.mock("../src/supabase", () => {
   const chain = (table) => {
     const res = () => Promise.resolve({ data: db[table] || [], error: null });
     const c = {
-      select: () => c, eq: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
+      select: () => c, eq: () => c, range: () => c, order: () => c, limit: () => c, gt: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
       insert: (row) => { writes.push({ table, op: "insert", row }); return c; },
       update: (row) => { writes.push({ table, op: "update", row }); return c; },
       upsert: (row) => { writes.push({ table, op: "upsert", row }); return c; },
