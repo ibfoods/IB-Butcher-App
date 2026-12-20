@@ -912,31 +912,35 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   }, [track.on]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const searching = search.trim().length > 0;
-  const filtered = orders.filter(o => {
-    if (!showCancelled && o.status === "cancelled") return false;
-    if (lf && o.location_id !== lf) return false;
-    if (searching) {
-      const q = search.trim().toLowerCase(); const qd = q.replace(/\D/g, "");
-      const numQ = q.replace(/^#/, "");
-      return (o.customer_name || "").toLowerCase().includes(q)
-        || (/^\d+$/.test(numQ) && String(orderSeq(o)) === numQ)
-        || (qd.length >= 3 && (o.customer_phone || "").replace(/\D/g, "").includes(qd));
-    }
-    if (!inDept(o)) return false;
+  // Search stays inside the selected date range and department (Dec 20, 2026). Matches outside
+  // them are counted and offered with a "show all" link, so nothing is hidden without saying so.
+  const matchesSearch = (o) => {
+    const q = search.trim().toLowerCase(); const qd = q.replace(/\D/g, "");
+    const numQ = q.replace(/^#/, "");
+    return (o.customer_name || "").toLowerCase().includes(q)
+      || (/^\d+$/.test(numQ) && String(orderSeq(o)) === numQ)
+      || (qd.length >= 3 && (o.customer_phone || "").replace(/\D/g, "").includes(qd));
+  };
+  const inRange = (o) => {
     if (range === "upcoming") return o.pickup_date >= today;
     if (range === "month") return (o.pickup_date || "").slice(0, 7) === today.slice(0, 7);
     if (df) return o.pickup_date === df;
     return true;
-  }).sort((a, b) => {
+  };
+  const visible = (o) => (showCancelled || o.status !== "cancelled") && (!lf || o.location_id === lf);
+  const filtered = orders.filter(o => visible(o) && inDept(o) && inRange(o) && (!searching || matchesSearch(o))).sort((a, b) => {
     if (searching || range === "all") return (b.pickup_date || "").localeCompare(a.pickup_date || "") || (b.created_at || "").localeCompare(a.created_at || "");
     return (a.pickup_date || "").localeCompare(b.pickup_date || "") || (a.pickup_time || "").localeCompare(b.pickup_time || "") || orderSeq(a) - orderSeq(b);
   });
   const groupByDate = !searching && (range === "upcoming" || range === "month" || range === "all");
+  const otherMatches = searching ? orders.filter(o => visible(o) && matchesSearch(o) && !(inDept(o) && inRange(o))).length : 0;
+  const rangeWords = range === "today" ? " today" : range === "tomorrow" ? " tomorrow" : range === "date" ? ` on ${fmtDate(df)}` : range === "upcoming" ? " upcoming" : range === "month" ? " this month" : "";
+  const showAllMatches = () => { pickRange("all"); setDeptPick(""); };
   // Label status per order in the list: { print, pull, hasBase }
   const rowLabels = {};
   const runStarted = new Set();   // "store|pickup date" where a label run has been printed
   if (track.on) {
-    const viewDept = searching ? "" : dept;
+    const viewDept = dept;
     const cur = labelsFor(filtered.filter(o => o.status !== "cancelled"), orderItemsMap, items, seafoodOn, viewDept);
     for (const e of planLabels(cur, track.base, { orderIds: new Set(filtered.map(o => o.id)), dept: viewDept })) {
       const r = rowLabels[e.orderId] || (rowLabels[e.orderId] = { print: 0, pull: 0, hasBase: false });
@@ -1188,9 +1192,9 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
       {/* Range pills + search */}
       <div className="pills" style={{ marginBottom: 10 }}>
         {[["today", "Today"], ["tomorrow", "Tomorrow"], ["upcoming", "Upcoming"], ["month", "This Month"], ["all", "All"]].map(([r, lbl]) => (
-          <Pill key={r} on={range === r && !searching} onClick={() => { setSearch(""); pickRange(r); }}>{lbl}</Pill>
+          <Pill key={r} on={range === r} onClick={() => pickRange(r)}>{lbl}</Pill>
         ))}
-        <Input type="date" inline value={df} onChange={e => { setSearch(""); pickDate(e.target.value); }} style={{ minHeight: 40, padding: "6px 10px", borderRadius: 20, fontSize: 14, color: range === "date" ? "var(--brand)" : "var(--muted)" }} />
+        <Input type="date" inline value={df} onChange={e => pickDate(e.target.value)} style={{ minHeight: 40, padding: "6px 10px", borderRadius: 20, fontSize: 14, color: range === "date" ? "var(--brand)" : "var(--muted)" }} />
         <div style={{ flex: 1 }} />
         <label className="hstack small muted" style={{ cursor: "pointer", minHeight: 40 }}>
           <input type="checkbox" checked={showCancelled} onChange={e => setShowCancelled(e.target.checked)} />
@@ -1202,7 +1206,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
         {viewDepts.map(d => <Pill key={d} on={dept === d} onClick={() => setDeptPick(d)}>{deptName(d)}</Pill>)}
       </div>}
       <div className="hstack" style={{ marginBottom: 12 }}>
-        <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search all orders — name, phone, or order #" style={{ flex: 1, minWidth: 200 }} />
+        <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search — name, phone, or order #" style={{ flex: 1, minWidth: 200 }} />
         {!activeLoc && <Select inline value={lf} onChange={e => setLf(e.target.value)} style={{ minWidth: 160 }}><option value="">All locations</option>{LOCS.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>}
       </div>
 
@@ -1223,8 +1227,9 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
 
       {/* Summary line */}
       <p className="small muted" style={{ marginBottom: 8 }}>
-        {searching ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}` : `${filtered.length} order${filtered.length === 1 ? "" : "s"}${range === "today" ? " today" : range === "tomorrow" ? " tomorrow" : range === "date" ? ` on ${fmtDate(df)}` : range === "upcoming" ? " upcoming" : range === "month" ? " this month" : ""}`}
+        {searching ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}${rangeWords}${dept ? ` · ${deptName(dept)}` : ""}` : `${filtered.length} order${filtered.length === 1 ? "" : "s"}${rangeWords}`}
         {cancelledCount ? ` · ${cancelledCount} cancelled` : ""}
+        {otherMatches > 0 && <> · <button type="button" className="btn-link" onClick={showAllMatches}>{otherMatches} more {otherMatches === 1 ? "match" : "matches"} on other dates{dept ? " or counters" : ""} — show all</button></>}
       </p>
 
       {filtered.length === 0 ? <Empty>{searching ? "No orders match." : range === "today" ? "No pickups today." : "No orders."}</Empty> :

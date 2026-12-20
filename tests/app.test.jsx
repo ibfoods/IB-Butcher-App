@@ -136,6 +136,35 @@ describe("Orders screen — This Month pill", () => {
   });
 });
 
+describe("Orders screen — search keeps the selected dates", () => {
+  it("This Month + search: the pill stays on, results stay in the month, other matches are offered", async () => {
+    const ym = today.slice(0, 7); const [y, m] = ym.split("-").map(Number);
+    const next = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-05`;
+    await start("orders", false, "woodbury", (d) => {
+      d.orders.push({ ...d.orders[0], id: "m1", customer_name: "Pat Smith", pickup_date: `${ym}-01`, order_seq: 11, daily_number: 11 });
+      d.orders.push({ ...d.orders[0], id: "m2", customer_name: "Pat Smith", pickup_date: next, order_seq: 12, daily_number: 12 });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "This Month" }));
+    fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "smith" } });
+    expect(screen.getByRole("button", { name: "This Month" }).className).toMatch(/\bon\b/);
+    expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/^Pat Smith/);
+    expect(document.body.textContent).toMatch(/1 match this month/);
+    fireEvent.click(screen.getByRole("button", { name: /1 more match on other dates — show all/ }));
+    expect(rows()).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "All" }).className).toMatch(/\bon\b/);
+    expect(screen.getByPlaceholderText(/Search/).value).toBe("smith");     // search text kept
+  });
+
+  it("Today + search for a customer picking up another day: says so instead of just 'no match'", async () => {
+    await start("orders", false, "woodbury", (d) => {
+      d.orders.push({ ...d.orders[0], id: "t1", customer_name: "Lee Later", pickup_date: "2099-01-02", order_seq: 21, daily_number: 21 });
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "later" } });
+    expect(rows()).toHaveLength(0);
+    expect(document.body.textContent).toMatch(/0 matches today · 1 more match on other dates — show all/);
+  });
+});
+
 describe("Label print tracking", () => {
   const withTracking = (d) => { d.label_prints = []; };
   const settle = () => new Promise(r => setTimeout(r, 30));   // let the print history finish loading
