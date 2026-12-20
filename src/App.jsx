@@ -1406,8 +1406,12 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
 
       const orderDate = tod();
       const orderTime = nowT();
-      const { data: allOrders } = await supabase.from("orders").select("invoice_number");
-      const maxInvoice = (allOrders || []).reduce((m, o) => Math.max(m, o.invoice_number || 0), 999);
+      // Internal ref: highest so far + 1. Ask for just the highest — reading every order hit the
+      // database's 1,000-row cap and would have started repeating refs past 1,000 orders.
+      const { data: topInv, error: invErr } = await supabase.from("orders").select("invoice_number")
+        .not("invoice_number", "is", null).order("invoice_number", { ascending: false }).limit(1);
+      if (invErr) throw new Error(invErr.message);
+      const maxInvoice = Math.max(999, Number(topInv?.[0]?.invoice_number) || 0);
       const { data: seq, error: seqErr } = await supabase.rpc("next_order_seq", { p_location: locationId, p_pickup_date: pickupDate });
       if (seqErr || !seq) throw new Error(seqErr?.message || "Could not get an order number.");
       const customerName = `${firstName.trim()} ${lastName.trim()}`;

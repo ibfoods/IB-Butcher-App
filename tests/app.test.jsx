@@ -40,7 +40,7 @@ vi.mock("../src/supabase", () => {
     let failed = false;
     const res = () => Promise.resolve(failed ? { data: null, error: { message: "TypeError: Load failed" } } : missing ? { data: null, error: { code: "PGRST205", message: "Could not find the table 'public.label_prints' in the schema cache" } } : { data: db[table] || [], error: null });
     const c = {
-      select: () => c, eq: () => c, range: () => c, order: () => c, limit: () => c, gt: () => c, gte: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
+      select: () => c, eq: () => c, range: () => c, order: () => c, limit: () => c, gt: () => c, gte: () => c, not: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
       insert: (row) => {
         if (db.failInsert?.[table]) { db.failInsert[table]--; writes.push({ table, op: "insert-failed", row }); failed = true; return c; }
         writes.push({ table, op: "insert", row });
