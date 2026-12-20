@@ -15,3 +15,9 @@ Run from the repo root:
   Admin with Seafood on at one store, off at another, and with a database that has no
   department columns at all.
 - `seafood.json` — the seafood menu as loaded by `sql/2026-12-01_seafood_menu.sql`.
+- `fetchAll.test.js` — reading every row past the API's 1,000-row cap, including rows added or
+  removed mid-read.
+- `customerLink.test.js` — linking a new order to its customer when another counter just created them.
+- `labelTrack.test.js` — label print tracking rules: add-ons, quantity / note / pickup changes,
+  removed items, cancelled and deleted orders, reprints, per-counter tracking.
+  `app.test.jsx` also runs the Orders screen with the `label_prints` table present and absent.

@@ -13,12 +13,14 @@
 export const PAGE = 1000;
 const OVERLAP = 25;
 
-async function readOnce(supabase, table) {
+async function readOnce(supabase, table, filter) {
   const rows = []; let total = null;
   for (let guard = 0; guard < 400; guard++) {
     const overlap = Math.min(OVERLAP, rows.length);
     const from = rows.length - overlap;
-    const { data, error, count } = await supabase.from(table).select("*", { count: "exact" }).range(from, from + PAGE - 1);
+    let q = supabase.from(table).select("*", { count: "exact" });
+    if (filter) q = filter(q);
+    const { data, error, count } = await q.range(from, from + PAGE - 1);
     if (error) return { error };
     const page = data || [];
     if (typeof count === "number") total = count;
@@ -34,10 +36,12 @@ async function readOnce(supabase, table) {
 }
 
 // Fallback: page by id. Complete by construction, but returns rows sorted by id.
-async function readById(supabase, table) {
+async function readById(supabase, table, filter) {
   const rows = [];
   for (let guard = 0; guard < 400; guard++) {
-    let q = supabase.from(table).select("*").order("id").limit(PAGE);
+    let q = supabase.from(table).select("*");
+    if (filter) q = filter(q);
+    q = q.order("id").limit(PAGE);
     if (rows.length) q = q.gt("id", rows[rows.length - 1].id);
     const { data, error } = await q;
     if (error) return { error };
@@ -47,13 +51,14 @@ async function readById(supabase, table) {
   return { rows };
 }
 
-export async function fetchAll(supabase, table) {
+// filter (optional): (query) => query with conditions added, e.g. q => q.gte("printed_at", since)
+export async function fetchAll(supabase, table, filter) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const r = await readOnce(supabase, table);
+    const r = await readOnce(supabase, table, filter);
     if (r.error) return { data: null, error: r.error };
     if (r.rows) return { data: r.rows, error: null };
   }
   console.error(`fetchAll(${table}): table kept changing during the read — reading by id instead`);
-  const r = await readById(supabase, table);
+  const r = await readById(supabase, table, filter);
   return r.error ? { data: null, error: r.error } : { data: r.rows, error: null };
 }

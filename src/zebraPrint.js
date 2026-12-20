@@ -102,6 +102,8 @@ export function buildLabels(orders, orderItemsMap, items, locs, fmt, opts = {}) 
         pickup: `${fmt.date(o.pickup_date)} ${fmt.time(o.pickup_time)}`.trim(),
         phone: o.customer_phone || '',
         location: loc?.name || '',
+        // Not printed — which order and counter this label belongs to (label print tracking)
+        orderId: o.id, dept, locationId: o.location_id || '', pickupDate: o.pickup_date || '',
       }
       if (n > 1) {
         for (let i = 1; i <= n; i++) out.push({ ...base, tag: `${i} of ${n}` })

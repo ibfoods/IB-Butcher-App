@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase, setToken, getToken, tokenClaims, api } from "./supabase";
 import { linkCustomer } from "./customerLink";
 import { fetchAll } from "./fetchAll";
+import { foldLabelEvents, planLabels, describeChange, slimLabel, keyOf } from "./labelTrack";
 import { findZebraPrinter, printZpl, buildLabels, zplForLabels, LABEL_LOGO_STYLE } from "./zebraPrint";
 import { Button, Card, Pill, Chip, Toggle, Field, Input, Select, Textarea, PasswordInput, Banner, Loading, Empty, Modal, Icon, MadeBy, cx } from "./ui";
 import ItemPicker, { poolFor } from "./ItemPicker";
@@ -307,9 +308,10 @@ function labelsFor(orders, orderItemsMap, items, seafoodOn = {}, dept = "") {
 // Opens the browser print window. Must run inside a click (popup blockers).
 function printLabelsDialog(labels) {
   const w = window.open("", "_blank");
-  if (!w) { alert("Please allow popups to print."); return; }
+  if (!w) { alert("Please allow popups to print."); return false; }
   w.document.write(labelHTML(labels));
   w.document.close();
+  return true;
 }
 
 // ---- Zebra Browser Print detection, shared by every label button ----
@@ -336,23 +338,87 @@ function useZebra() {
   return st;
 }
 
+// ---- Label print tracking (sql/2026-12-20_label_prints.sql) ----
+// Shared by every label button. "on" only when the label_prints table is there; without it
+// every screen behaves exactly as it did before tracking existed.
+let labelTrack = { on: false, missing: false, loaded: false, events: [], base: new Map(), who: "" };
+const labelTrackSubs = new Set();
+const setLabelTrack = (patch) => {
+  labelTrack = { ...labelTrack, ...patch };
+  if (patch.events) labelTrack.base = foldLabelEvents(labelTrack.events);
+  labelTrackSubs.forEach(f => f(labelTrack));
+};
+function useLabelTrack() {
+  const [st, setSt] = useState(labelTrack);
+  useEffect(() => { labelTrackSubs.add(setSt); setSt(labelTrack); return () => { labelTrackSubs.delete(setSt); }; }, []);
+  return st;
+}
+// force: look again even if the table was missing last time (done at every sign-in)
+async function loadLabelTrack(force = false) {
+  if (labelTrack.missing && !force) return;
+  const since = new Date(Date.now() - 60 * 86400000).toISOString();
+  const r = await fetchAll(supabase, "label_prints", q => q.gte("printed_at", since));
+  if (r.error) {
+    // No table yet (or no access to it): tracking stays off. Any other failure: keep what we have and try again later.
+    if (/PGRST205|42P01|42501/.test(r.error.code || "") || /could not find the table|does not exist|permission denied/i.test(r.error.message || "")) setLabelTrack({ on: false, missing: true, events: [] });
+    return;
+  }
+  setLabelTrack({ on: true, missing: false, loaded: true, events: r.data || [] });
+}
+// Saves print-history rows. Never throws and never blocks printing: false = the record did not save.
+async function saveLabelRows(rows) {
+  if (!labelTrack.on || !rows.length) return true;
+  try {
+    for (let i = 0; i < rows.length; i += 200) {
+      const { error } = await supabase.from("label_prints").insert(rows.slice(i, i + 200));
+      if (error) throw new Error(error.message);
+    }
+    const now = new Date().toISOString();
+    setLabelTrack({ events: [...labelTrack.events, ...rows.map((r, i) => ({ ...r, id: `local_${Date.now()}_${i}`, printed_at: now }))] });
+    loadLabelTrack();   // then take the database's own copy
+    return true;
+  } catch (e) { console.error("label print record failed", e); return false; }
+}
+// labels: what was just printed (payloads from buildLabels). One row per order + counter.
+function recordPrinted(labels, method) {
+  const groups = new Map();
+  for (const l of labels) {
+    if (!l.orderId) continue;
+    const k = keyOf(l.orderId, l.dept);
+    if (!groups.has(k)) groups.set(k, { order_id: l.orderId, location_id: l.locationId || "", dept: l.dept || "butcher", kind: "printed", method, pickup_date: l.pickupDate || null, printed_by: labelTrack.who || null, labels: [] });
+    groups.get(k).labels.push(slimLabel(l));
+  }
+  return saveLabelRows([...groups.values()]);
+}
+// entries: plan entries (planLabels) whose old labels were taken off the packages.
+function recordPulled(entries) {
+  return saveLabelRows(entries.filter(e => e.toPull.length).map(e => ({ order_id: e.orderId, location_id: e.locationId || "", dept: e.dept, kind: "pulled", method: null, pickup_date: e.pickupDate || null, printed_by: labelTrack.who || null, labels: e.toPull.map(slimLabel) })));
+}
+const fmtWhen = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
+
 // One label-print control. Zebra is the default; the print window is the backup.
 // getLabels: () => label payloads. showStatus: manager+ see the setup/status line.
-function LabelPrint({ getLabels = () => [], caption = "", showStatus = false, style = {}, onPrinted, all = false, statusOnly = false, full = false }) {
+// what: words before "label(s)" on the button ("new or changed "). quiet: a small "Reprint all" link.
+function LabelPrint({ getLabels = () => [], caption = "", showStatus = false, style = {}, onPrinted, all = false, statusOnly = false, full = false, what = "", quiet = false }) {
   const zebra = useZebra();
+  const track = useLabelTrack();
   const [msg, setMsg] = useState(null);   // { ok, text }
   const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(null);   // labels sent to the print window, waiting for "did they print?"
   const count = getLabels().length;
   const noun = count === 1 ? "label" : "labels";
   const suffix = caption ? ` — ${caption}` : "";
+  const tracked = (labels) => track.on && labels.some(l => l.orderId);
+  const notSaved = " The print record did not save, so these may still show as not printed.";
 
   const toZebra = async () => {
     const labels = getLabels();
     if (!labels.length) { alert(`No labels to print${suffix}.`); return; }
-    setBusy(true); setMsg(null);
+    setBusy(true); setMsg(null); setAsk(null);
     try {
       await printZpl(zebra.device, zplForLabels(labels));
-      setMsg({ ok: true, text: `Sent ${labels.length} to Zebra` });
+      const saved = tracked(labels) ? await recordPrinted(labels, "zebra") : true;
+      setMsg({ ok: saved, text: saved ? `Sent ${labels.length} to Zebra` : `Sent ${labels.length} to Zebra.${notSaved}` });
       onPrinted && onPrinted();
     } catch (e) {
       setMsg({ ok: false, text: `Zebra print failed — try the dialog. (${e.message || e})` });
@@ -362,27 +428,100 @@ function LabelPrint({ getLabels = () => [], caption = "", showStatus = false, st
     const labels = getLabels();
     if (!labels.length) { alert(`No labels to print${suffix}.`); return; }
     setMsg(null);
-    printLabelsDialog(labels);
+    const opened = printLabelsDialog(labels);
+    // The app can't see what the print window did, so it asks.
+    if (opened && tracked(labels)) setAsk(labels);
     onPrinted && onPrinted();
   };
+  const answer = async (yes) => {
+    const labels = ask; setAsk(null);
+    if (!yes || !labels) return;
+    const saved = await recordPrinted(labels, "dialog");
+    setMsg({ ok: saved, text: saved ? `Marked ${labels.length} as printed.` : notSaved.trim() });
+  };
   const found = zebra.status === "found";
+  const go = found ? toZebra : toDialog;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, ...style }}>
-      {!statusOnly && <div className="hstack">
+      {!statusOnly && quiet && count > 0 && <div className="hstack">
+        <button type="button" className="btn-link" disabled={busy} onClick={() => { if (window.confirm(`Reprint all ${count} ${noun}${suffix}? They have already been printed.`)) go(); }}>{busy ? "Sending…" : `Reprint all ${count} ${noun}`}</button>
+      </div>}
+      {!statusOnly && !quiet && <div className="hstack">
         {count === 0
           ? <Button variant="outline" icon="tag" disabled full={full}>No labels to print{suffix}</Button>
           : found
-            ? <Button variant="outline" icon="tag" onClick={toZebra} disabled={busy} full={full}>{busy ? "Sending…" : `Print ${all ? "all " : ""}${count} ${noun} to Zebra${suffix}`}</Button>
-            : <Button variant="outline" icon="tag" onClick={toDialog} full={full}>Print {all ? "all " : ""}{count} {noun}{suffix}</Button>}
+            ? <Button variant="outline" icon="tag" onClick={toZebra} disabled={busy} full={full}>{busy ? "Sending…" : `Print ${all ? "all " : ""}${count} ${what}${noun} to Zebra${suffix}`}</Button>
+            : <Button variant="outline" icon="tag" onClick={toDialog} full={full}>Print {all ? "all " : ""}{count} {what}{noun}{suffix}</Button>}
         {found && count > 0 && <button type="button" className="btn-link" onClick={toDialog}>or use print dialog</button>}
       </div>}
+      {ask && <p className="small" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ fontWeight: 600 }}>Did {ask.length === 1 ? "the label" : `all ${ask.length} labels`} print?</span>
+        <Button size="sm" variant="primary" onClick={() => answer(true)}>Yes, mark printed</Button>
+        <Button size="sm" variant="outline" onClick={() => answer(false)}>No</Button>
+      </p>}
       {msg && <p className={cx("xs", msg.ok ? "ok" : "danger")}>{msg.text}</p>}
-      {showStatus && zebra.status === "found" && <p className="xs ok">Zebra connected: {zebra.device?.name || "printer"} — labels print silently at exact size.</p>}
-      {showStatus && zebra.status === "checking" && <p className="xs muted">Looking for Zebra printer…</p>}
-      {showStatus && zebra.status === "none" && <p className="xs muted">
+      {!quiet && showStatus && zebra.status === "found" && <p className="xs ok">Zebra connected: {zebra.device?.name || "printer"} — labels print silently at exact size.</p>}
+      {!quiet && showStatus && zebra.status === "checking" && <p className="xs muted">Looking for Zebra printer…</p>}
+      {!quiet && showStatus && zebra.status === "none" && <p className="xs muted">
         No Zebra helper found — printing uses the browser dialog. For silent exact-size printing, <a href={ZEBRA_DL} target="_blank" rel="noopener noreferrer" className="brand">install Zebra Browser Print</a>. <button type="button" className="btn-link" onClick={() => detectZebra()}>Check again</button>
       </p>}
+    </div>
+  );
+}
+
+// Old labels that should come off packages: the order changed, lost an item, or was cancelled / deleted.
+function PullList({ entries, orders = [] }) {
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const pulls = entries.filter(e => e.toPull.length);
+  if (!pulls.length) return null;
+  const n = pulls.reduce((t, e) => t + e.toPull.length, 0);
+  const done = async (list, id) => { setBusy(id); setErr(""); const ok = await recordPulled(list); setBusy(""); if (!ok) setErr("Could not save — try again."); };
+  return (
+    <div className="small" style={{ borderTop: "1px dashed var(--line)", paddingTop: 8 }}>
+      <p className="warn" style={{ fontWeight: 700, marginBottom: 4 }}>Old {n === 1 ? "label" : "labels"} to pull ({n})</p>
+      {pulls.map(e => {
+        const o = orders.find(x => x.id === e.orderId);
+        const first = e.toPull[0];
+        const stillOn = (l) => (e.current || []).some(c => c.itemName === l.itemName);
+        const why = e.orphan || !o ? "order deleted" : o.status === "cancelled" ? "order cancelled" : e.toPull.every(stillOn) ? "replaced by a new label" : e.toPull.some(stillOn) ? "changed" : "no longer on the order";
+        return <div key={e.key} style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap", padding: "3px 0" }}>
+          <span><b>#{first.dailyNumber} {first.customer}</b> — {e.toPull.map(l => `${l.itemName}${l.tag ? ` (${l.tag})` : ""}`).join(", ")} <span className="muted">· {why}</span></span>
+          <button type="button" className="btn-link" disabled={busy === e.key} onClick={() => done([e], e.key)}>{busy === e.key ? "Saving…" : "Pulled"}</button>
+        </div>;
+      })}
+      {err && <p className="xs danger">{err}</p>}
+    </div>
+  );
+}
+
+// The label button with tracking: before anything is printed it is the same button as always.
+// Once labels are out, the main button prints only what is new or changed, with "Reprint all"
+// beside it and a list of old labels to pull.
+//   orders      live orders to print for          pullOrders  cancelled orders in the same view
+//   orphan      (baseEntry) => true for printed orders that no longer exist but belong in this view
+//   single      one order (the order window): also says when its labels were printed and what changed
+function TrackedPrint({ orders, pullOrders = [], orphan = null, orderItemsMap, items, seafoodOn, dept = "", caption = "", showStatus = false, full = false, all = false, single = false, pulls: showPulls = true }) {
+  const track = useLabelTrack();
+  const getAll = () => labelsFor(orders, orderItemsMap, items, seafoodOn, dept);
+  if (!track.on) return <LabelPrint all={all} full={full} getLabels={getAll} caption={caption} showStatus={showStatus} />;
+  const current = getAll();
+  const plan = planLabels(current, track.base, { orderIds: new Set([...orders, ...pullOrders].map(o => o.id)), dept, orphan });
+  const needed = plan.flatMap(e => e.toPrint);
+  const anyPrinted = plan.some(e => e.hasBase);
+  const suffix = caption ? ` — ${caption}` : "";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {(!anyPrinted || !current.length) && <LabelPrint all={all} full={full} getLabels={getAll} caption={caption} showStatus={showStatus} />}
+      {anyPrinted && current.length > 0 && needed.length > 0 && <LabelPrint full={full} getLabels={() => needed} what="new or changed " caption={caption} showStatus={showStatus} />}
+      {anyPrinted && current.length > 0 && needed.length === 0 && <p className="small ok" style={{ fontWeight: 600 }}>{current.length === 1 ? "The label is" : `All ${current.length} labels are`} printed{suffix}.</p>}
+      {anyPrinted && current.length > 0 && <LabelPrint quiet all getLabels={getAll} caption={caption} />}
+      {single && plan.filter(e => e.hasBase).map(e => {
+        const why = describeChange(e);
+        return <p key={e.key} className="xs muted">{plan.length > 1 ? `${deptName(e.dept)}: labels` : "Labels"}{e.lastAt ? ` printed ${fmtWhen(e.lastAt)}${e.lastBy ? ` by ${e.lastBy}` : ""}` : " printed"}{why ? <span className="warn"> · since then: {why}</span> : ""}</p>;
+      })}
+      {showPulls && <PullList entries={plan} orders={[...orders, ...pullOrders]} />}
     </div>
   );
 }
@@ -453,6 +592,7 @@ export default function App() {
       const tmo = parseInt(settings.session_timeout_minutes ?? "240", 10);
       setTimeoutMin(Number.isFinite(tmo) ? tmo : 240);
       setReady(true);
+      loadLabelTrack(true);   // label print history — optional, never holds up the app
     } catch (e) {
       console.error("Initial load failed", e);
       setLoadError(e.message || "Could not reach the database.");
@@ -549,6 +689,7 @@ export default function App() {
     setReady(false); loadAll();
   };
 
+  useEffect(() => { setLabelTrack({ who: user?.name || "" }); }, [user]);
   // Keep the saved session in step with where the user is
   useEffect(() => { if (user) { const sess = readSession(); if (sess) writeSession({ ...sess, activeLoc, view, last: Date.now() }); } }, [user, activeLoc, view]);
   // Inactivity timeout: any interaction touches the session; a timer checks it
@@ -756,6 +897,20 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   const [detailEmailStatus, setDetailEmailStatus] = useState("");
   const [showMeta, setShowMeta] = useState(false);
 
+  // Label print tracking: while this screen is open, pick up other devices' orders and prints
+  // once a minute (never while an order is open, so an edit in progress is not disturbed).
+  const track = useLabelTrack();
+  const detailOpen = useRef(false);
+  useEffect(() => { detailOpen.current = !!detail; }, [detail]);
+  useEffect(() => {
+    if (!track.on) return;
+    const tick = () => { if (document.visibilityState === "visible" && !detailOpen.current) { refresh(); loadLabelTrack(); } };
+    tick();
+    const id = setInterval(tick, 60000);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
+  }, [track.on]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   const searching = search.trim().length > 0;
   const filtered = orders.filter(o => {
     if (!showCancelled && o.status === "cancelled") return false;
@@ -777,6 +932,31 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
     return (a.pickup_date || "").localeCompare(b.pickup_date || "") || (a.pickup_time || "").localeCompare(b.pickup_time || "") || orderSeq(a) - orderSeq(b);
   });
   const groupByDate = !searching && (range === "upcoming" || range === "month" || range === "all");
+  // Label status per order in the list: { print, pull, hasBase }
+  const rowLabels = {};
+  const runStarted = new Set();   // "store|pickup date" where a label run has been printed
+  if (track.on) {
+    const viewDept = searching ? "" : dept;
+    const cur = labelsFor(filtered.filter(o => o.status !== "cancelled"), orderItemsMap, items, seafoodOn, viewDept);
+    for (const e of planLabels(cur, track.base, { orderIds: new Set(filtered.map(o => o.id)), dept: viewDept })) {
+      const r = rowLabels[e.orderId] || (rowLabels[e.orderId] = { print: 0, pull: 0, hasBase: false });
+      r.print += e.toPrint.length; r.pull += e.toPull.length; r.hasBase = r.hasBase || e.hasBase;
+    }
+    for (const b of track.base.values()) if (b.out.length) runStarted.add(`${b.locationId}|${b.pickupDate}`);
+  }
+  const labelChip = (o) => {
+    if (!track.on) return null;
+    const r = rowLabels[o.id];
+    if (r?.hasBase) {
+      if (r.print && r.pull) return <Chip tone="pending">Labels changed</Chip>;
+      if (r.print) return <Chip tone="pending">{r.print} to print</Chip>;
+      if (r.pull) return <Chip tone="cancelled">Pull {r.pull}</Chip>;
+      return <Chip tone="completed">Printed</Chip>;
+    }
+    // Never printed: only worth flagging once that day's labels have been run (an add-on)
+    if (o.status !== "cancelled" && r?.print && runStarted.has(`${o.location_id}|${o.pickup_date}`)) return <Chip tone="pending">Not printed</Chip>;
+    return null;
+  };
   const cancelledCount = filtered.filter(o => o.status === "cancelled").length;
 
   const openDetail = (o) => { setDetail(o); setEditing(false); setEditForm(null); setEditErr(""); setShowMeta(false); setDetailEmail(o.customer_email || ""); setDetailEmailStatus(""); };
@@ -943,7 +1123,12 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
               </Card>
 
               <div className="stack">
-                <LabelPrint full getLabels={() => labelsFor([detail], { [detail.id]: orderItemsMap[detail.id] || [] }, items, seafoodOn)} showStatus={can("manager")} />
+                {detail.status === "cancelled"
+                  ? <>
+                      <LabelPrint full getLabels={() => labelsFor([detail], { [detail.id]: orderItemsMap[detail.id] || [] }, items, seafoodOn)} showStatus={can("manager")} />
+                      {track.on && <PullList entries={planLabels([], track.base, { orderIds: new Set([detail.id]) })} orders={[detail]} />}
+                    </>
+                  : <TrackedPrint full single orders={[detail]} orderItemsMap={{ [detail.id]: orderItemsMap[detail.id] || [] }} items={items} seafoodOn={seafoodOn} showStatus={can("manager")} />}
                 <Card tight>
                   <p className="small muted" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}><Icon name="mail" size={16} />Email receipt</p>
                   <div style={{ display: "flex", gap: 8 }}>
@@ -1027,8 +1212,12 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
       {!searching && (range === "today" || range === "tomorrow" || range === "date") && (() => {
         const labelDay = df || today;
         const dayOrders = orders.filter(o => o.pickup_date === labelDay && o.status !== "cancelled" && (!lf || o.location_id === lf)).sort((a, b) => orderSeq(a) - orderSeq(b));
+        const dayCancelled = orders.filter(o => o.pickup_date === labelDay && o.status === "cancelled" && (!lf || o.location_id === lf));
+        const known = new Set(orders.map(o => o.id));
+        // printed for this day and store, but the order has since been deleted
+        const orphan = (b) => !known.has(b.orderId) && b.pickupDate === labelDay && (!lf || b.locationId === lf);
         return <Card tight style={{ marginBottom: 12 }}>
-          <LabelPrint all getLabels={() => labelsFor(dayOrders, orderItemsMap, items, seafoodOn, dept)} caption={deptCaption(fmtDateLongShort(labelDay))} showStatus={can("manager")} />
+          <TrackedPrint all orders={dayOrders} pullOrders={dayCancelled} orphan={orphan} orderItemsMap={orderItemsMap} items={items} seafoodOn={seafoodOn} dept={dept} caption={deptCaption(fmtDateLongShort(labelDay))} showStatus={can("manager")} />
         </Card>;
       })()}
 
@@ -1051,7 +1240,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
             <div key={o.id}>
               {showHeader && <div className="date-head">
                 <p className="eyebrow brand">{dayLabel(o.pickup_date)}</p>
-                <LabelPrint all getLabels={() => labelsFor(filtered.filter(x => x.pickup_date === o.pickup_date && x.status !== "cancelled").sort((a, b) => orderSeq(a) - orderSeq(b)), orderItemsMap, items, seafoodOn, dept)} caption={deptCaption(fmtDateLongShort(o.pickup_date))} />
+                <TrackedPrint all pulls={false} orders={filtered.filter(x => x.pickup_date === o.pickup_date && x.status !== "cancelled").sort((a, b) => orderSeq(a) - orderSeq(b))} orderItemsMap={orderItemsMap} items={items} seafoodOn={seafoodOn} dept={dept} caption={deptCaption(fmtDateLongShort(o.pickup_date))} />
               </div>}
               <div className={cx("order-row", o.status === "cancelled" && "cancelled")} onClick={() => openDetail(o)}>
                 <span className="order-num">#{orderSeq(o)}</span>
@@ -1061,6 +1250,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
                   <span className="xs muted ellipsis" style={{ display: "block", fontWeight: 400 }}>{deptChip && <span className="chip chip-dept" style={{ padding: "1px 7px", marginRight: 6 }}>{deptChip}</span>}{itemSummary}</span>
                 </span>
                 {o.stock_override && <Icon name="alert" size={16} style={{ color: "var(--warn)" }} />}
+                {labelChip(o)}
                 {o.status === "cancelled" && <Chip tone="cancelled">cancelled</Chip>}
               </div>
             </div>

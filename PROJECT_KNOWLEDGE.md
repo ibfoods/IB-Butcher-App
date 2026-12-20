@@ -24,6 +24,35 @@ _Last updated: December 1, 2026 (seafood department section; the rest is from No
 8. Butcher App only — never touch OrderHQ resources from this project. Explain outcomes to Mike in
    plain English; give numbered one-action steps for anything he must do.
 
+## Loading every row (live Dec 20, 2026) and label print tracking (built Dec 20, NOT live)
+
+**Every big table is read with `fetchAll` (`src/fetchAll.js`), never a plain `select("*")`.** The
+database API returns at most 1,000 rows per request and reports success; on Dec 20 `order_items`
+was at 848 and growing ~100 a day. `fetchAll` pages through the table, checks each page against
+the one before and the total against the row count, and keeps the database's own row order (an
+order's lines show in that order — do not add an ORDER BY). Used for orders, order_items,
+customers and label_prints. Any new table that can pass 1,000 rows must use it.
+
+**Label print tracking** (`src/labelTrack.js`, `sql/2026-12-20_label_prints.sql`, branch
+`feature/label-tracking`). Needs Mike's go for BOTH the SQL and the deploy.
+- One new append-only table, `label_prints`: a row each time labels print for one order at one
+  counter, holding what each label said. No link to `orders` on purpose. Without the table the app
+  is exactly as before (tested), so the SQL can run before or after the code.
+- Status = compare what the labels would say now (`buildLabels`) with what is out there
+  (`foldLabelEvents`). Never stored on order lines: an edit deletes and re-creates them.
+- A phone change is NOT a label change (Mike). Everything else that prints counts, including the
+  "ALSO SEAFOOD" caption. A quantity change on a per-piece item reprints the whole set (1 of 4…).
+- Orders screen: chips (Printed / N to print / Labels changed / Pull N / Not printed — the last only
+  once that day's run has been printed). Day card: before any print it is the old button; after,
+  "Print N new or changed labels" + "Reprint all" + "Old labels to pull" with a Pulled link.
+  Order window: when printed, by whom, what changed since.
+- Zebra: recorded when the send succeeds (the app cannot see a jam). Print window: asks "Did they
+  print?". A failed record never blocks printing.
+- While tracking is on, the Orders screen refreshes orders + print history every 60 s (not while
+  an order is open). Two computers printing the same run inside that minute can double-print.
+- Who can print is unchanged. No "mark as printed without printing" button yet (the table allows
+  kind = 'marked').
+
 ## Seafood department (live on `main` Dec 1, 2026 — Seafood ON at Wantagh, Woodbury, Garden City, New Hyde Park; Maspeth still off)
 
 **What it is.** One app, two departments. Every item has a department (`items.department`,

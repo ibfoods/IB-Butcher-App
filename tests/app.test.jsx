@@ -35,10 +35,16 @@ function makeDb({ withDept }) {
 }
 vi.mock("../src/supabase", () => {
   const chain = (table) => {
-    const res = () => Promise.resolve({ data: db[table] || [], error: null });
+    // label_prints only exists when a test adds it — like the real database before sql/2026-12-20_label_prints.sql
+    const missing = table === "label_prints" && !db.label_prints;
+    const res = () => Promise.resolve(missing ? { data: null, error: { code: "PGRST205", message: "Could not find the table 'public.label_prints' in the schema cache" } } : { data: db[table] || [], error: null });
     const c = {
-      select: () => c, eq: () => c, range: () => c, order: () => c, limit: () => c, gt: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
-      insert: (row) => { writes.push({ table, op: "insert", row }); return c; },
+      select: () => c, eq: () => c, range: () => c, order: () => c, limit: () => c, gt: () => c, gte: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
+      insert: (row) => {
+        writes.push({ table, op: "insert", row });
+        if (table === "label_prints" && db.label_prints) for (const r of [].concat(row)) db.label_prints.push({ ...r, id: `lp${db.label_prints.length}`, printed_at: new Date(Date.now() + db.label_prints.length).toISOString() });
+        return c;
+      },
       update: (row) => { writes.push({ table, op: "update", row }); return c; },
       upsert: (row) => { writes.push({ table, op: "upsert", row }); return c; },
       delete: () => c,
@@ -127,6 +133,102 @@ describe("Orders screen — This Month pill", () => {
     expect(names).toMatch(/First Of Month/); expect(names).toMatch(/Butcher Only/);
     expect(names).not.toMatch(/Next Month|Last Month/);
     expect(document.body.textContent).toMatch(/orders? this month/);
+  });
+});
+
+describe("Label print tracking", () => {
+  const withTracking = (d) => { d.label_prints = []; };
+  const settle = () => new Promise(r => setTimeout(r, 30));   // let the print history finish loading
+  const printWindow = () => { window.open = vi.fn(() => ({ document: { write() {}, close() {} } })); };
+  const chips = () => [...document.querySelectorAll(".order-row")].map(r => [...r.querySelectorAll(".chip:not(.chip-dept)")].map(c => c.textContent).join(","));
+  const refreshNow = async () => { document.dispatchEvent(new Event("visibilitychange")); await new Promise(r => setTimeout(r, 30)); };
+  const printAllAndConfirm = async () => {
+    fireEvent.click(screen.getByRole("button", { name: /Print all 6 labels/ }));
+    expect(document.body.textContent).toMatch(/Did all 6 labels print\?/);
+    fireEvent.click(screen.getByRole("button", { name: "Yes, mark printed" }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/All 6 labels are printed/));
+  };
+
+  it("database without the table: no chips, same print button, nothing recorded", async () => {
+    printWindow();
+    await start("orders"); await settle();
+    expect(labelBtn()).toMatch(/Print all 6 labels/);
+    fireEvent.click(screen.getByRole("button", { name: /Print all 6 labels/ }));
+    expect(document.body.textContent).not.toMatch(/Did all/);
+    expect(chips().join("")).toBe("");
+    expect(writes.filter(w => w.table === "label_prints")).toHaveLength(0);
+  });
+
+  it("table there, nothing printed yet: the screen looks the same as before", async () => {
+    await start("orders", true, "woodbury", withTracking); await settle();
+    await waitFor(() => expect(labelBtn()).toMatch(/Print all 6 labels/));
+    expect(chips().join("")).toBe("");
+    expect(document.body.textContent).not.toMatch(/Reprint|to pull/);
+  });
+
+  it("print the day, then an add-on, a change and a cancellation show up as work to do", async () => {
+    printWindow();
+    await start("orders", true, "woodbury", withTracking); await settle();
+    await waitFor(() => expect(labelBtn()).toMatch(/Print all 6 labels/));
+    await printAllAndConfirm();
+    // one row per order + counter: o1 butcher, o2 butcher, o2 seafood, o3 seafood
+    const saved = writes.filter(w => w.table === "label_prints").flatMap(w => w.row);
+    expect(saved.map(r => `${r.order_id}/${r.dept}/${r.labels.length}`).sort()).toEqual(["o1/butcher/2", "o2/butcher/1", "o2/seafood/2", "o3/seafood/1"]);
+    expect(saved.every(r => r.kind === "printed" && r.method === "dialog" && r.printed_by === "Mike B" && r.location_id === "woodbury")).toBe(true);
+    expect(JSON.stringify(saved)).not.toMatch(/555-0100/);                    // phone is not part of a label's record
+    expect(chips()).toEqual(["Printed", "Printed", "Printed"]);
+    expect(document.body.textContent).toMatch(/Reprint all 6 labels/);
+
+    // Another device: a new order for today, a note added to o1's turkey, and o3 cancelled
+    db.orders.push({ ...db.orders[0], id: "o9", customer_name: "Add On", order_seq: 9, daily_number: 9 });
+    db.order_items = db.order_items.filter(l => l.order_id !== "o1").concat([L("o1", "beo", 2, "butterflied"), L("o9", "rib3", 1)]);
+    db.orders.find(o => o.id === "o3").status = "cancelled";
+    await refreshNow();
+    await waitFor(() => expect(labelBtn()).toMatch(/Print 3 new or changed labels/));   // 2 changed turkeys + the add-on
+    expect(chips()).toEqual(["Labels changed", "Printed", "Not printed"]);              // o1, o2, o9 (o3 is hidden: cancelled)
+    expect(document.body.textContent).toMatch(/Old labels to pull \(3\)/);              // o1's two old turkey labels + o3's clams
+    expect(document.body.textContent).toMatch(/order cancelled/);
+    expect(document.body.textContent).toMatch(/replaced by a new label/);
+
+    // Print just the new and changed ones
+    fireEvent.click(screen.getByRole("button", { name: /Print 3 new or changed labels/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, mark printed" }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/All 6 labels are printed/));   // 2 + 3 + 1; the cancelled order no longer counts
+    expect(chips()).toEqual(["Pull 2", "Printed", "Printed"]);
+    // Confirm the old ones were pulled
+    for (const b of screen.getAllByRole("button", { name: "Pulled" })) fireEvent.click(b);
+    await waitFor(() => expect(document.body.textContent).not.toMatch(/to pull/));
+    expect(chips()).toEqual(["Printed", "Printed", "Printed"]);
+    expect(writes.filter(w => w.table === "label_prints").flatMap(w => w.row).filter(r => r.kind === "pulled")).toHaveLength(2);
+    // Nothing about any order was written
+    expect(writes.filter(w => w.table === "orders" || w.table === "order_items")).toHaveLength(0);
+  });
+
+  it("each counter's stack is tracked separately; the order window says when and what changed", async () => {
+    printWindow();
+    await start("orders", true, "woodbury", withTracking); await settle();
+    await waitFor(() => expect(labelBtn()).toMatch(/Print all 6 labels/));
+    fireEvent.click(screen.getByRole("button", { name: "Seafood" }));
+    fireEvent.click(screen.getByRole("button", { name: /Print all 3 labels.*Seafood/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, mark printed" }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/All 3 labels are printed/));
+    fireEvent.click(screen.getByRole("button", { name: "Butcher" }));
+    expect(labelBtn()).toMatch(/Print all 3 labels.*Butcher/);                 // butcher stack untouched
+    fireEvent.click(screen.getByRole("button", { name: "All departments" }));
+    expect(labelBtn()).toMatch(/Print 3 new or changed labels/);
+    expect(chips()).toEqual(["Not printed", "1 to print", "Printed"]);         // butcher-only, mixed, seafood-only
+    fireEvent.click([...document.querySelectorAll(".order-row")][1]);          // the mixed order
+    expect(document.body.textContent).toMatch(/Seafood: labels printed .* by Mike B/);
+    expect([...document.querySelectorAll("button")].some(b => /^Print 1 new or changed label$/.test(b.textContent))).toBe(true);
+  });
+
+  it("popup blocked: nothing is asked or recorded", async () => {
+    window.open = vi.fn(() => null);
+    await start("orders", true, "woodbury", withTracking); await settle();
+    await waitFor(() => expect(labelBtn()).toMatch(/Print all 6 labels/));
+    fireEvent.click(screen.getByRole("button", { name: /Print all 6 labels/ }));
+    expect(document.body.textContent).not.toMatch(/Did all/);
+    expect(writes.filter(w => w.table === "label_prints")).toHaveLength(0);
   });
 });
 
