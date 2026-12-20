@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { supabase, setToken, getToken, tokenClaims, api } from "./supabase";
 import { linkCustomer } from "./customerLink";
 import { fetchAll } from "./fetchAll";
+import { searchTiers } from "./orderSearch";
 import { foldLabelEvents, planLabels, describeChange, slimLabel, keyOf } from "./labelTrack";
 import { findZebraPrinter, printZpl, buildLabels, zplForLabels, LABEL_LOGO_STYLE } from "./zebraPrint";
 import { Button, Card, Pill, Chip, Toggle, Field, Input, Select, Textarea, PasswordInput, Banner, Loading, Empty, Modal, Icon, MadeBy, cx } from "./ui";
@@ -883,6 +884,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   const [range, setRange] = useState("today");   // today | tomorrow | upcoming | month | all | date
   const [df, setDf] = useState(tod());
   const [showCancelled, setShowCancelled] = useState(false);
+  const [showPast, setShowPast] = useState(false);   // search: past orders outside the selected dates are folded until asked for
   const addDays = (d, n) => { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() + n); return ymd(x); };
   const today = tod(); const tomorrow = addDays(today, 1);
   const pickRange = (r) => { setRange(r); setDf(r === "today" ? today : r === "tomorrow" ? tomorrow : ""); };
@@ -912,15 +914,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   }, [track.on]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const searching = search.trim().length > 0;
-  // Search stays inside the selected date range and department (Dec 20, 2026). Matches outside
-  // them are counted and offered with a "show all" link, so nothing is hidden without saying so.
-  const matchesSearch = (o) => {
-    const q = search.trim().toLowerCase(); const qd = q.replace(/\D/g, "");
-    const numQ = q.replace(/^#/, "");
-    return (o.customer_name || "").toLowerCase().includes(q)
-      || (/^\d+$/.test(numQ) && String(orderSeq(o)) === numQ)
-      || (qd.length >= 3 && (o.customer_phone || "").replace(/\D/g, "").includes(qd));
-  };
+  // Search: see src/orderSearch.js. Selected dates first, other upcoming orders next, past ones folded.
   const inRange = (o) => {
     if (range === "upcoming") return o.pickup_date >= today;
     if (range === "month") return (o.pickup_date || "").slice(0, 7) === today.slice(0, 7);
@@ -928,19 +922,27 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
     return true;
   };
   const visible = (o) => (showCancelled || o.status !== "cancelled") && (!lf || o.location_id === lf);
-  const filtered = orders.filter(o => visible(o) && inDept(o) && inRange(o) && (!searching || matchesSearch(o))).sort((a, b) => {
-    if (searching || range === "all") return (b.pickup_date || "").localeCompare(a.pickup_date || "") || (b.created_at || "").localeCompare(a.created_at || "");
-    return (a.pickup_date || "").localeCompare(b.pickup_date || "") || (a.pickup_time || "").localeCompare(b.pickup_time || "") || orderSeq(a) - orderSeq(b);
-  });
+  const tiers = searching ? searchTiers(orders.filter(visible), { query: search, inRange, today, seqOf: orderSeq }) : { inView: [], upcoming: [], past: [] };
+  const filtered = searching
+    ? [...tiers.inView, ...tiers.upcoming, ...(showPast ? tiers.past : [])]
+    : orders.filter(o => visible(o) && inDept(o) && inRange(o)).sort((a, b) => {
+        if (range === "all") return (b.pickup_date || "").localeCompare(a.pickup_date || "") || (b.created_at || "").localeCompare(a.created_at || "");
+        return (a.pickup_date || "").localeCompare(b.pickup_date || "") || (a.pickup_time || "").localeCompare(b.pickup_time || "") || orderSeq(a) - orderSeq(b);
+      });
   const groupByDate = !searching && (range === "upcoming" || range === "month" || range === "all");
-  const otherMatches = searching ? orders.filter(o => visible(o) && matchesSearch(o) && !(inDept(o) && inRange(o))).length : 0;
   const rangeWords = range === "today" ? " today" : range === "tomorrow" ? " tomorrow" : range === "date" ? ` on ${fmtDate(df)}` : range === "upcoming" ? " upcoming" : range === "month" ? " this month" : "";
-  const showAllMatches = () => { pickRange("all"); setDeptPick(""); };
+  // Which heading (if any) goes above row idx of a search result
+  const searchHead = (idx) => {
+    if (!searching) return "";
+    if (idx === tiers.inView.length && tiers.upcoming.length) return "Also upcoming";
+    if (showPast && idx === tiers.inView.length + tiers.upcoming.length && tiers.past.length) return "Past orders";
+    return "";
+  };
   // Label status per order in the list: { print, pull, hasBase }
   const rowLabels = {};
   const runStarted = new Set();   // "store|pickup date" where a label run has been printed
   if (track.on) {
-    const viewDept = dept;
+    const viewDept = searching ? "" : dept;
     const cur = labelsFor(filtered.filter(o => o.status !== "cancelled"), orderItemsMap, items, seafoodOn, viewDept);
     for (const e of planLabels(cur, track.base, { orderIds: new Set(filtered.map(o => o.id)), dept: viewDept })) {
       const r = rowLabels[e.orderId] || (rowLabels[e.orderId] = { print: 0, pull: 0, hasBase: false });
@@ -1206,7 +1208,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
         {viewDepts.map(d => <Pill key={d} on={dept === d} onClick={() => setDeptPick(d)}>{deptName(d)}</Pill>)}
       </div>}
       <div className="hstack" style={{ marginBottom: 12 }}>
-        <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search — name, phone, or order #" style={{ flex: 1, minWidth: 200 }} />
+        <Input value={search} onChange={e => { setSearch(e.target.value); setShowPast(false); }} placeholder="Search — name, phone, or order #" style={{ flex: 1, minWidth: 200 }} />
         {!activeLoc && <Select inline value={lf} onChange={e => setLf(e.target.value)} style={{ minWidth: 160 }}><option value="">All locations</option>{LOCS.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>}
       </div>
 
@@ -1227,12 +1229,13 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
 
       {/* Summary line */}
       <p className="small muted" style={{ marginBottom: 8 }}>
-        {searching ? `${filtered.length} match${filtered.length === 1 ? "" : "es"}${rangeWords}${dept ? ` · ${deptName(dept)}` : ""}` : `${filtered.length} order${filtered.length === 1 ? "" : "s"}${rangeWords}`}
+        {searching
+          ? `${tiers.inView.length} match${tiers.inView.length === 1 ? "" : "es"}${rangeWords}${tiers.upcoming.length ? ` · ${tiers.upcoming.length} also upcoming` : ""}`
+          : `${filtered.length} order${filtered.length === 1 ? "" : "s"}${rangeWords}`}
         {cancelledCount ? ` · ${cancelledCount} cancelled` : ""}
-        {otherMatches > 0 && <> · <button type="button" className="btn-link" onClick={showAllMatches}>{otherMatches} more {otherMatches === 1 ? "match" : "matches"} on other dates{dept ? " or counters" : ""} — show all</button></>}
       </p>
 
-      {filtered.length === 0 ? <Empty>{searching ? "No orders match." : range === "today" ? "No pickups today." : "No orders."}</Empty> :
+      {filtered.length === 0 ? <Empty>{searching ? (tiers.past.length ? "No upcoming orders match." : "No orders match.") : range === "today" ? "No pickups today." : "No orders."}</Empty> :
         filtered.map((o, idx) => {
           const loc = LOCS.find(l => l.id === o.location_id);
           const lineItems = orderItemsMap[o.id] || [];
@@ -1241,8 +1244,10 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
           // Butcher-only orders look exactly as before; anything with another department gets a chip
           const oDepts = orderDepts(lineItems, items);
           const deptChip = oDepts.some(d => d !== "butcher") ? oDepts.map(deptName).join(" + ") : "";
+          const head = searchHead(idx);
           return (
             <div key={o.id}>
+              {head && <div className="date-head"><p className="eyebrow brand">{head}</p></div>}
               {showHeader && <div className="date-head">
                 <p className="eyebrow brand">{dayLabel(o.pickup_date)}</p>
                 <TrackedPrint all pulls={false} orders={filtered.filter(x => x.pickup_date === o.pickup_date && x.status !== "cancelled").sort((a, b) => orderSeq(a) - orderSeq(b))} orderItemsMap={orderItemsMap} items={items} seafoodOn={seafoodOn} dept={dept} caption={deptCaption(fmtDateLongShort(o.pickup_date))} />
@@ -1262,6 +1267,9 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
           );
         })
       }
+      {searching && !showPast && tiers.past.length > 0 && <p className="small" style={{ marginTop: 10 }}>
+        <button type="button" className="btn-link" onClick={() => setShowPast(true)}>{tiers.past.length} past {tiers.past.length === 1 ? "order matches" : "orders match"} — show</button>
+      </p>}
     </div>
   );
 }

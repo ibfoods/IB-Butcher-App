@@ -136,32 +136,60 @@ describe("Orders screen — This Month pill", () => {
   });
 });
 
-describe("Orders screen — search keeps the selected dates", () => {
-  it("This Month + search: the pill stays on, results stay in the month, other matches are offered", async () => {
-    const ym = today.slice(0, 7); const [y, m] = ym.split("-").map(Number);
-    const next = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-05`;
+describe("Orders screen — search", () => {
+  const ym = today.slice(0, 7); const [y, m] = ym.split("-").map(Number);
+  const next = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-05`;
+  const prev = `${m === 1 ? y - 1 : y}-${String(m === 1 ? 12 : m - 1).padStart(2, "0")}-20`;
+  const type = (v) => fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: v } });
+  const isOn = (name) => /\bon\b/.test(screen.getByRole("button", { name }).className);
+  const heads = () => [...document.querySelectorAll(".date-head .eyebrow")].map(e => e.textContent);
+
+  it("This Month + an order number: the pill stays on, this month's order shows, last month's is folded", async () => {
     await start("orders", false, "woodbury", (d) => {
-      d.orders.push({ ...d.orders[0], id: "m1", customer_name: "Pat Smith", pickup_date: `${ym}-01`, order_seq: 11, daily_number: 11 });
-      d.orders.push({ ...d.orders[0], id: "m2", customer_name: "Pat Smith", pickup_date: next, order_seq: 12, daily_number: 12 });
+      d.orders.push({ ...d.orders[0], id: "p1", customer_name: "Last Month", pickup_date: prev, order_seq: 1, daily_number: 1 });
     });
     fireEvent.click(screen.getByRole("button", { name: "This Month" }));
-    fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "smith" } });
-    expect(screen.getByRole("button", { name: "This Month" }).className).toMatch(/\bon\b/);
-    expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/^Pat Smith/);
+    type("1");
+    expect(isOn("This Month")).toBe(true);
+    expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/^Butcher Only/);
     expect(document.body.textContent).toMatch(/1 match this month/);
-    fireEvent.click(screen.getByRole("button", { name: /1 more match on other dates — show all/ }));
-    expect(rows()).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "All" }).className).toMatch(/\bon\b/);
-    expect(screen.getByPlaceholderText(/Search/).value).toBe("smith");     // search text kept
+    fireEvent.click(screen.getByRole("button", { name: "1 past order matches — show" }));
+    expect(rows()).toHaveLength(2); expect(rows()[1]).toMatch(/^Last Month/);
+    expect(heads()).toContain("Past orders");
+    expect(isOn("This Month")).toBe(true);
   });
 
-  it("Today + search for a customer picking up another day: says so instead of just 'no match'", async () => {
+  it("Today + a customer picking up another day: shown under 'Also upcoming', not 'no match'", async () => {
     await start("orders", false, "woodbury", (d) => {
-      d.orders.push({ ...d.orders[0], id: "t1", customer_name: "Lee Later", pickup_date: "2099-01-02", order_seq: 21, daily_number: 21 });
+      d.orders.push({ ...d.orders[0], id: "t1", customer_name: "Lee Later", pickup_date: next, order_seq: 21, daily_number: 21 });
     });
-    fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "later" } });
+    type("later");
+    expect(isOn("Today")).toBe(true);
+    expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/^Lee Later/);
+    expect(heads()).toEqual(["Also upcoming"]);
+    expect(document.body.textContent).toMatch(/0 matches today · 1 also upcoming/);
+  });
+
+  it("searches both counters even with the Butcher pill on; changing the pill keeps the search text", async () => {
+    await start("orders");
+    fireEvent.click(screen.getByRole("button", { name: "Butcher" }));
+    expect(rows()).toHaveLength(2);
+    type("seafood only");
+    expect(rows()).toHaveLength(1); expect(rows()[0]).toMatch(/^Seafood Only/);
+    fireEvent.click(screen.getByRole("button", { name: "Tomorrow" }));
+    expect(screen.getByPlaceholderText(/Search/).value).toBe("seafood only");
+    expect(heads()).toEqual(["Also upcoming"]);           // today's order is "another day" once Tomorrow is picked
+  });
+
+  it("only old orders match: says so and offers them", async () => {
+    await start("orders", false, "woodbury", (d) => {
+      d.orders.push({ ...d.orders[0], id: "p1", customer_name: "Long Ago", pickup_date: prev, order_seq: 44, daily_number: 44 });
+    });
+    type("long ago");
     expect(rows()).toHaveLength(0);
-    expect(document.body.textContent).toMatch(/0 matches today · 1 more match on other dates — show all/);
+    expect(document.body.textContent).toMatch(/No upcoming orders match\./);
+    fireEvent.click(screen.getByRole("button", { name: "1 past order matches — show" }));
+    expect(rows()).toHaveLength(1);
   });
 });
 
