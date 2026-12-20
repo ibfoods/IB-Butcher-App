@@ -37,10 +37,12 @@ vi.mock("../src/supabase", () => {
   const chain = (table) => {
     // label_prints only exists when a test adds it — like the real database before sql/2026-12-20_label_prints.sql
     const missing = table === "label_prints" && !db.label_prints;
-    const res = () => Promise.resolve(missing ? { data: null, error: { code: "PGRST205", message: "Could not find the table 'public.label_prints' in the schema cache" } } : { data: db[table] || [], error: null });
+    let failed = false;
+    const res = () => Promise.resolve(failed ? { data: null, error: { message: "TypeError: Load failed" } } : missing ? { data: null, error: { code: "PGRST205", message: "Could not find the table 'public.label_prints' in the schema cache" } } : { data: db[table] || [], error: null });
     const c = {
       select: () => c, eq: () => c, range: () => c, order: () => c, limit: () => c, gt: () => c, gte: () => c, maybeSingle: () => Promise.resolve({ data: null, error: null }), single: () => Promise.resolve({ data: null, error: null }),
       insert: (row) => {
+        if (db.failInsert?.[table]) { db.failInsert[table]--; writes.push({ table, op: "insert-failed", row }); failed = true; return c; }
         writes.push({ table, op: "insert", row });
         if (table === "label_prints" && db.label_prints) for (const r of [].concat(row)) db.label_prints.push({ ...r, id: `lp${db.label_prints.length}`, printed_at: new Date(Date.now() + db.label_prints.length).toISOString() });
         return c;
@@ -190,6 +192,70 @@ describe("Orders screen — search", () => {
     expect(document.body.textContent).toMatch(/No upcoming orders match\./);
     fireEvent.click(screen.getByRole("button", { name: "1 past order matches — show" }));
     expect(rows()).toHaveLength(1);
+  });
+});
+
+describe("Order activity log", () => {
+  const openRow = (i) => fireEvent.click([...document.querySelectorAll(".order-row")][i]);
+  const logged = (action) => writes.filter(w => w.table === "order_activity" && w.op === "insert" && w.row.action === action).map(w => w.row);
+
+  it("cancel and delete are recorded; a deleted order keeps a full copy", async () => {
+    await start("orders", false);
+    openRow(0);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel order" }));
+    await waitFor(() => expect(logged("cancelled")).toHaveLength(1));
+    expect(logged("cancelled")[0]).toMatchObject({ order_id: "o1", order_number: 1, customer_name: "Butcher Only", by_name: "Mike B", location_id: "woodbury" });
+    openRow(0);
+    fireEvent.click(screen.getByRole("button", { name: /Delete order/ }));
+    await waitFor(() => expect(logged("deleted")).toHaveLength(1));
+    const d = logged("deleted")[0];
+    expect(d.detail.order.id).toBe("o1"); expect(d.detail.order.customer_phone).toBe("(516) 555-0100");
+    expect(d.detail.lines).toEqual([{ order_id: "o1", item_id: "beo", quantity: 2, note: null }]);
+  });
+
+  const realEmail = (d) => { d.orders.forEach(o => { o.customer_email = "pat.test@gmail.com"; }); };
+  it("an edit is recorded with what changed", async () => {
+    await start("orders", false, "woodbury", realEmail);
+    openRow(0);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const time = [...document.querySelectorAll("input")].find(i => i.value === "10:00 AM");
+    fireEvent.change(time, { target: { value: "3:30 PM" } }); fireEvent.blur(time);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(logged("edited")).toHaveLength(1));
+    expect(logged("edited")[0].detail.changes).toEqual([{ field: "pickup time", from: "10:00", to: "15:30" }]);
+  });
+
+  it("if the new items don't save, the old ones are put back and the edit stays open", async () => {
+    await start("orders", false, "woodbury", (d) => { realEmail(d); d.failInsert = { order_items: 1 }; });
+    openRow(0);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/item changes did NOT save — the order still has its old items/));
+    const back = writes.filter(w => w.table === "order_items" && w.op === "insert");
+    expect(back).toHaveLength(1); expect(back[0].row).toEqual([{ order_id: "o1", item_id: "beo", quantity: 2, note: null }]);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();   // still editing
+    expect(logged("edited")).toHaveLength(0);
+  });
+
+  it("the order window shows the history under Details", async () => {
+    await start("orders", false, "woodbury", (d) => { d.order_activity = [
+      { id: "a1", order_id: "o1", action: "created", by_name: "Kenny Moscato", at: "2026-12-17T20:29:53Z", detail: {} },
+      { id: "a2", order_id: "o1", action: "edited", by_name: "Chris Iavarone", at: "2026-12-18T15:00:00Z", detail: { changes: [{ field: "pickup time", from: "10:00", to: "15:30" }] } },
+      { id: "a3", order_id: "o1", action: "receipt_sent", by_name: "Chris Iavarone", at: "2026-12-18T15:01:00Z", detail: { to: "chris@ibfoods.com" } },
+    ]; });
+    openRow(0);
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/History/));
+    expect(document.body.textContent).toMatch(/Kenny Moscato · Placed/);
+    expect(document.body.textContent).toMatch(/Chris Iavarone · Edited — pickup time: 10:00 → 15:30/);
+    expect(document.body.textContent).toMatch(/Receipt emailed — to chris@ibfoods\.com/);
+  });
+
+  it("no table yet: cancelling works exactly as before", async () => {
+    await start("orders", false, "woodbury", (d) => { d.failInsert = { order_activity: 5 }; });
+    openRow(0);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel order" }));
+    await waitFor(() => expect(writes.some(w => w.table === "orders" && w.op === "update" && w.row.status === "cancelled")).toBe(true));
   });
 });
 

@@ -3,6 +3,8 @@ import { supabase, setToken, getToken, tokenClaims, api } from "./supabase";
 import { linkCustomer } from "./customerLink";
 import { fetchAll } from "./fetchAll";
 import { searchTiers } from "./orderSearch";
+import { logActivity, loadActivity, editChanges, describeActivity, ACTIONS } from "./activity";
+import { isNetErr, netMsg, placeOrderError } from "./netError";
 import { foldLabelEvents, planLabels, describeChange, slimLabel, keyOf } from "./labelTrack";
 import { findZebraPrinter, printZpl, buildLabels, zplForLabels, LABEL_LOGO_STYLE } from "./zebraPrint";
 import { Button, Card, Pill, Chip, Toggle, Field, Input, Select, Textarea, PasswordInput, Banner, Loading, Empty, Modal, Icon, MadeBy, cx } from "./ui";
@@ -898,6 +900,14 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
   const [detailEmailSending, setDetailEmailSending] = useState(false);
   const [detailEmailStatus, setDetailEmailStatus] = useState("");
   const [showMeta, setShowMeta] = useState(false);
+  const [history, setHistory] = useState(null);   // the open order's activity log (null = none / no table)
+  useEffect(() => {
+    setHistory(null);
+    if (!showMeta || !detail) return;
+    let live = true;
+    loadActivity(supabase, detail.id).then(h => { if (live) setHistory(h); });
+    return () => { live = false; };
+  }, [showMeta, detail?.id]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Label print tracking: while this screen is open, pick up other devices' orders and prints
   // once a minute (never while an order is open, so an edit in progress is not disturbed).
@@ -1042,11 +1052,22 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
         // a told number that differs from order_seq — overwriting it renumbered customers.
         daily_number: (movedStore || movedMonth) ? seq : detail.daily_number,
       }).eq("id", detail.id);
-      if (error) throw new Error(error.message);
-      await supabase.from("order_items").delete().eq("order_id", detail.id);
-      await supabase.from("order_items").insert(
-        editForm.lineItems.map(li => ({ order_id: detail.id, item_id: li.item_id, quantity: Number(li.quantity) || 1, note: li.note || null }))
-      );
+      if (error) throw new Error(`Changes NOT saved — ${netMsg(error.message)}`);
+      // Items: replace the order's lines. If the new lines don't save, put the old ones back so the
+      // order is never left with no items, and keep the edit open so Save can be tapped again.
+      const newRows = editForm.lineItems.map(li => ({ order_id: detail.id, item_id: li.item_id, quantity: Number(li.quantity) || 1, note: li.note || null }));
+      const { error: delErr } = await supabase.from("order_items").delete().eq("order_id", detail.id);
+      if (delErr) throw new Error(`The items were NOT changed — ${netMsg(delErr.message)} The rest of the order was saved; tap Save again.`);
+      const { error: lineErr } = await supabase.from("order_items").insert(newRows);
+      if (lineErr) {
+        const { error: backErr } = await supabase.from("order_items").insert(oldLines.map(li => ({ order_id: detail.id, item_id: li.item_id, quantity: Number(li.quantity) || 1, note: li.note || null })));
+        throw new Error(backErr
+          ? `The items did NOT save and this order has no items right now. Do not close this — tap Save again. (${netMsg(lineErr.message)})`
+          : `The item changes did NOT save — the order still has its old items. ${netMsg(lineErr.message)} Tap Save again.`);
+      }
+      const lineText = (li) => { const it = items.find(i => i.id === li.item_id); return `${qtyText(it, li.quantity)} ${it?.name || li.item_id}${li.note ? ` (${li.note})` : ""}`; };
+      logActivity(supabase, { order: { ...detail, location_id: editForm.location_id, order_seq: seq, pickup_date: editForm.pickup_date, customer_name: customerName }, action: "edited", by: user?.name,
+        detail: { changes: editChanges({ ...detail, lines: oldLines }, { customer_name: customerName, customer_phone: editForm.customer_phone, customer_email: editForm.customer_email || null, pickup_date: editForm.pickup_date, pickup_time: editForm.pickup_time, location_id: editForm.location_id, order_seq: seq, notes: editForm.notes, lines: newRows }, lineText) } });
       await refreshInv();
       await refresh();
       setEditing(false);
@@ -1063,7 +1084,9 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
       await applyPoolDelta(o.location_id, Object.fromEntries(Object.entries(need).map(([k, v]) => [k, -v])));
       await refreshInv();
     }
-    await supabase.from("orders").update({ status: "cancelled" }).eq("id", id);
+    const { error } = await supabase.from("orders").update({ status: "cancelled" }).eq("id", id);
+    if (error) { alert(`Order NOT cancelled — ${netMsg(error.message)}`); return; }
+    if (o) logActivity(supabase, { order: o, action: "cancelled", by: user?.name });
     await refresh();
     setDetail(null);
   };
@@ -1077,8 +1100,12 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
       await applyPoolDelta(o.location_id, Object.fromEntries(Object.entries(need).map(([k, v]) => [k, -v])));
       await refreshInv();
     }
+    // Keep a full copy in the activity log first, so a deleted order can always be put back
+    const copy = o ? { order: o, lines: (orderItemsMap[id] || []).map(({ order_id, item_id, quantity, note }) => ({ order_id, item_id, quantity, note })) } : null;
     await supabase.from("order_items").delete().eq("order_id", id);
-    await supabase.from("orders").delete().eq("id", id);
+    const { error } = await supabase.from("orders").delete().eq("id", id);
+    if (error) alert(`Order NOT deleted — ${netMsg(error.message)}`);
+    else if (o) logActivity(supabase, { order: o, action: "deleted", by: user?.name, detail: copy });
     await refresh();
     setDetail(null);
   };
@@ -1094,6 +1121,7 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
         body: JSON.stringify({ to: detailEmail, locationId: detail.location_id, order: detail, orderItems: orderItemsMap[detail.id] || [], items, loc }),
       });
       setDetailEmailStatus(res.ok ? "sent" : "error");
+      logActivity(supabase, { order: detail, action: res.ok ? "receipt_sent" : "receipt_failed", by: user?.name, detail: { to: detailEmail } });
     } catch { setDetailEmailStatus("error"); }
     setDetailEmailSending(false);
   };
@@ -1156,6 +1184,10 @@ function Orders({ activeLoc, user, orders, orderItemsMap, refresh, inv, refreshI
                   <span>By {detail.taken_by}</span>
                   <span>Status {detail.status}</span>
                   <span>Ref {detail.invoice_number}</span>
+                </div>}
+                {showMeta && history && history.length > 0 && <div className="xs muted" style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                  <span style={{ fontWeight: 600 }}>History</span>
+                  {history.map(h => <span key={h.id}>{fmtWhen(h.at)} · {h.by_name || "?"} · <b>{ACTIONS[h.action] || h.action}</b>{describeActivity(h) ? ` — ${describeActivity(h)}` : ""}</span>)}
                 </div>}
                 {can("manager") && (
                   <div style={{ paddingTop: 10, borderTop: "1px dashed var(--line)" }}>
@@ -1339,6 +1371,10 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
     setErr(""); setSubmitting(true);
     // Stock this order took off the counts; given back if the order then fails to save
     let taken = null;
+    // How far the save got: before (nothing saved) → sending (order sent; a dropped connection means
+    // we can't be sure it arrived) → saved (order in) → done
+    let stage = "before";
+    let placedNo = null;
     try {
       // ── Stock: check and take off in ONE database step, so two iPads saving at the
       //    same moment queue up instead of both taking the last one (or losing a deduction)
@@ -1403,8 +1439,10 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
       // If the link still failed, the order is saved anyway (never hold up the counter);
       // the 6 AM daily check lists any order that isn't linked to a customer.
 
+      stage = "sending"; placedNo = seq;
       const { error: insErr } = await supabase.from("orders").insert(newOrder);
       if (insErr) throw new Error(insErr.message);
+      stage = "saved";
       taken = null;   // order is saved — the stock it took stays taken
       if (refreshCustomers) await refreshCustomers();
 
@@ -1414,7 +1452,12 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
         quantity: Number(li.quantity) || 1,
         note: li.note || null,
       }));
-      await supabase.from("order_items").insert(orderItemRows);
+      // The order is in; its items must be too. One automatic retry before telling anyone.
+      let { error: lineErr } = await supabase.from("order_items").insert(orderItemRows);
+      if (lineErr) { await new Promise(r => setTimeout(r, 1500)); ({ error: lineErr } = await supabase.from("order_items").insert(orderItemRows)); }
+      if (lineErr) throw new Error(lineErr.message);
+      stage = "done";
+      logActivity(supabase, { order: newOrder, action: "created", by: user.name });
 
       await refreshInv();
       await refresh();
@@ -1433,9 +1476,13 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
       setConfirming(true);
     } catch (e) {
       console.error(e);
-      // The order didn't save — put back any stock it took
-      if (taken) { try { await stockChange(locationId, Object.fromEntries(Object.entries(taken).map(([k, v]) => [k, -v])), true); await refreshInv(); } catch (e2) { console.error("stock give-back failed", e2); } }
-      setErr(e.message || "Something went wrong placing the order.");
+      const raw = e.message || "";
+      const net = isNetErr(raw);
+      const unsure = stage === "sending" && net;   // the order was sent but the answer never came back
+      // The order didn't save — put back any stock it took (not when we can't tell whether it saved)
+      if (taken && !unsure) { try { await stockChange(locationId, Object.fromEntries(Object.entries(taken).map(([k, v]) => [k, -v])), true); await refreshInv(); } catch (e2) { console.error("stock give-back failed", e2); } }
+      setErr(placeOrderError({ stage, raw, placedNo }));
+      if (stage === "saved") refresh();
     } finally { setSubmitting(false); submitLock.current = false; }
   };
 
@@ -1452,6 +1499,7 @@ function NewOrder({ activeLoc, user, orders, refresh, inv, refreshInv, items, se
       });
       if (res.ok) { setEmailStatus("sent"); }
       else { setEmailStatus("error"); }
+      logActivity(supabase, { order: placedOrder, action: res.ok ? "receipt_sent" : "receipt_failed", by: user.name, detail: { to: toAddr } });
     } catch {
       setEmailStatus("error");
     }

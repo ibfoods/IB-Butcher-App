@@ -24,7 +24,7 @@ _Last updated: December 1, 2026 (seafood department section; the rest is from No
 8. Butcher App only — never touch OrderHQ resources from this project. Explain outcomes to Mike in
    plain English; give numbered one-action steps for anything he must do.
 
-## Loading every row (live Dec 20, 2026) and label print tracking (built Dec 20, NOT live)
+## Loading every row, label print tracking, search, activity log, save errors (all live Dec 20, 2026)
 
 **Every big table is read with `fetchAll` (`src/fetchAll.js`), never a plain `select("*")`.** The
 database API returns at most 1,000 rows per request and reports success; on Dec 20 `order_items`
@@ -33,8 +33,8 @@ the one before and the total against the row count, and keeps the database's own
 order's lines show in that order — do not add an ORDER BY). Used for orders, order_items,
 customers and label_prints. Any new table that can pass 1,000 rows must use it.
 
-**Label print tracking** (`src/labelTrack.js`, `sql/2026-12-20_label_prints.sql`, branch
-`feature/label-tracking`). Needs Mike's go for BOTH the SQL and the deploy.
+**Label print tracking** (`src/labelTrack.js`, `sql/2026-12-20_label_prints.sql`). Live 12:42 PM Dec 20;
+first real run by Chris at Wantagh 1:05 PM (print window, recorded correctly).
 - One new append-only table, `label_prints`: a row each time labels print for one order at one
   counter, holding what each label said. No link to `orders` on purpose. Without the table the app
   is exactly as before (tested), so the SQL can run before or after the code.
@@ -52,6 +52,23 @@ customers and label_prints. Any new table that can pass 1,000 rows must use it.
   an order is open). Two computers printing the same run inside that minute can double-print.
 - Who can print is unchanged. No "mark as printed without printing" button yet (the table allows
   kind = 'marked').
+
+**Order search** (`src/orderSearch.js`, live Dec 20). The date pill stays on while searching. Selected
+dates first, other upcoming orders under "Also upcoming", past orders behind "N past orders match —
+show". 1–3 digits (or #) = order number only; phone matching from 4 digits or when typed like a phone.
+Search ignores the Butcher / Seafood pill on purpose (don't hide half a customer's order).
+
+**Order activity log** (`src/activity.js`, `sql/2026-12-20_order_activity.sql`, live Dec 20). Append-only
+`order_activity`: created, edited (old → new per field), cancelled, deleted (FULL copy of the order and
+lines in `detail` — restore from there), receipt emailed / failed (with the address). Shown in the order
+window under Details. Logged after the action succeeds; a log failure never blocks the action.
+Why: Dec 19 a manager permanently deleted Wantagh #207 (Eirene Hekimian) and nothing said who.
+
+**Save errors** (`src/netError.js`). Place order tracks how far the save got: nothing saved → "Order NOT
+saved — check the Wi-Fi and tap Place order again"; order sent when the connection dropped → "MAY OR MAY
+NOT have saved — check Orders first" (stock not given back); order in but items not → says so with the
+number (items retried once first). Editing: if new items fail, old items are put back and the edit stays
+open. Before this, Safari showed only "Load failed", and an edit whose items failed left the order empty.
 
 ## Seafood department (live on `main` Dec 1, 2026 — Seafood ON at Wantagh, Woodbury, Garden City, New Hyde Park; Maspeth still off)
 
